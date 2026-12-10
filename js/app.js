@@ -39,6 +39,8 @@ function avisoEstoque(p) {
 
 // ---------- Cupom ----------
 const pixDe = p => p.precoPix ?? p.preco;
+// Ordena por preço; produto sem preço vai sempre para o fim da lista
+const porPreco = (a, b, sentido) => (!!a.precoPendente - !!b.precoPendente) || (a.precoPendente ? 0 : sentido * (pixDe(a) - pixDe(b)));
 const cupomPorCodigo = c => CUPONS.find(x => x.ativo && x.codigo.toUpperCase() === String(c || '').trim().toUpperCase());
 
 function toast(msg) {
@@ -282,8 +284,8 @@ function paginaLoja(params) {
 
   const ordenar = {
     relevancia: (a, b) => (b.maisVendido | 0) - (a.maisVendido | 0) || (b.avaliacoes || 0) - (a.avaliacoes || 0),
-    'menor-preco': (a, b) => pixDe(a) - pixDe(b),
-    'maior-preco': (a, b) => pixDe(b) - pixDe(a),
+    'menor-preco': (a, b) => porPreco(a, b, 1),
+    'maior-preco': (a, b) => porPreco(a, b, -1),
     avaliados: (a, b) => (b.avaliacao || 0) - (a.avaliacao || 0) || (b.avaliacoes || 0) - (a.avaliacoes || 0),
     novidades: (a, b) => (b.novo | 0) - (a.novo | 0),
   };
