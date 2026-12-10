@@ -40,7 +40,8 @@ O site não conta quantas vezes o cupom foi usado: o pedido chega no WhatsApp co
 ## Publicar
 O site fica no GitHub Pages (repositório `Ghlxavier/site-mira`). Todo `git push` na `main` atualiza o site em 1 ou 2 minutos.
 
-Domínio: `mirabeautyimports.com.br`, registrado no Registro.br no CPF da Duda (ela paga os R$ 40/ano).
+Domínio: `mirabeautyimports.com.br`, registrado no Registro.br na conta do Gustavo (R$ 40/ano, vence todo 10/12). HTTPS ligado no GitHub Pages.
+O arquivo `CNAME` na raiz diz ao GitHub qual é o domínio: não apague.
 No Registro.br, em DNS, ficam:
 - 4 registros **A** no domínio, apontando para `185.199.108.153`, `185.199.109.153`, `185.199.110.153` e `185.199.111.153`
 - 1 registro **CNAME** `www` apontando para `ghlxavier.github.io`
