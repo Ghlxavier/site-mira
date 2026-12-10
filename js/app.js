@@ -87,7 +87,7 @@ function cardProduto(p) {
       <a href="#/produto/${p.id}" class="card-name">${esc(p.nome)}</a>
       ${p.avaliacao ? `<div class="card-rating">${estrelas(p.avaliacao)} <span>(${p.avaliacoes.toLocaleString('pt-BR')})</span></div>` : ''}
       <div class="card-origin origin-${p.origem}">${p.origem === 'importado' ? 'Importado' : 'Nacional'}</div>
-      ${precoHTML(p)}
+      ${p.precoPendente ? '' : precoHTML(p)}
       ${avisoEstoque(p)}
     </div>
       <button class="btn btn-add" data-add="${p.id}"${esgotado ? ' disabled' : ''}>${esgotado ? rotuloIndisponivel(p) : 'Adicionar à sacola'}</button>
@@ -433,7 +433,7 @@ function paginaProduto(id) {
           <h1>${esc(p.nome)}</h1>
           ${p.avaliacao ? `<div class="card-rating">${estrelas(p.avaliacao)} <span>${p.avaliacao.toFixed(1)} · ${p.avaliacoes.toLocaleString('pt-BR')} avaliações</span></div>` : ''}
           <div class="pdp-meta"><span class="pill origin-${p.origem}">${p.origem === 'importado' ? 'Importado' : 'Nacional'}</span><span class="pill">${esc(p.tamanho)}</span></div>
-          ${precoHTML(p, true)}
+          ${p.precoPendente ? '' : precoHTML(p, true)}
           ${avisoEstoque(p)}
           ${p.notas ? `<div class="notes"><span class="label">Notas:</span>${p.notas.map(n => `<span class="pill">${esc(n)}</span>`).join('')}</div>` : ''}
           ${p.cores && p.forma !== 'paleta' ? `
