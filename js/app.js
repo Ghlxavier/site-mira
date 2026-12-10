@@ -24,14 +24,15 @@ let favoritos = lerStorage('mira-favoritos', []); // [id]
 let cupomCodigo = lerStorage('mira-cupom', null);
 
 // ---------- Estoque ----------
-const estoqueDe = p => p.estoque ?? LOJA.estoquePadrao;
+const estoqueDe = p => p.emBreve ? 0 : (p.estoque ?? LOJA.estoquePadrao);
 const naSacola = id => sacola.filter(i => i.id === id).reduce((s, i) => s + i.qtd, 0);
 const disponivel = p => Math.max(0, estoqueDe(p) - naSacola(p.id));
 const unidades = n => `${n} ${n === 1 ? 'unidade' : 'unidades'}`;
+const rotuloIndisponivel = p => p.emBreve ? 'Em breve' : 'Esgotado';
 
 function avisoEstoque(p) {
   const e = estoqueDe(p);
-  if (e <= 0) return '<span class="stock stock-out">Esgotado</span>';
+  if (e <= 0) return `<span class="stock stock-out">${rotuloIndisponivel(p)}</span>`;
   if (e === 1) return '<span class="stock stock-last">Última unidade!</span>';
   return '';
 }
@@ -89,7 +90,7 @@ function cardProduto(p) {
       ${precoHTML(p)}
       ${avisoEstoque(p)}
     </div>
-    <button class="btn btn-add" data-add="${p.id}"${esgotado ? ' disabled' : ''}>${esgotado ? 'Esgotado' : 'Adicionar à sacola'}</button>
+      <button class="btn btn-add" data-add="${p.id}"${esgotado ? ' disabled' : ''}>${esgotado ? rotuloIndisponivel(p) : 'Adicionar à sacola'}</button>
   </article>`;
 }
 
@@ -441,12 +442,12 @@ function paginaProduto(id) {
               ${p.cores.map((c, i) => `<button class="swatch${i === 0 ? ' on' : ''}" style="--c:${c}" data-cor="${c}" aria-label="Cor ${i + 1}"></button>`).join('')}
             </div>` : ''}
           <div class="pdp-buy">
-            <div class="qty">
+            ${p.emBreve ? '' : `<div class="qty">
               <button data-qty="-1" aria-label="Diminuir">−</button>
               <span id="qty">1</span>
               <button data-qty="1" aria-label="Aumentar">+</button>
-            </div>
-            <button class="btn btn-big" id="pdp-add"${estoqueDe(p) <= 0 ? ' disabled' : ''}>${estoqueDe(p) <= 0 ? 'Esgotado' : 'Adicionar à sacola'}</button>
+            </div>`}
+            <button class="btn btn-big" id="pdp-add"${estoqueDe(p) <= 0 ? ' disabled' : ''}>${estoqueDe(p) <= 0 ? rotuloIndisponivel(p) : 'Adicionar à sacola'}</button>
             <button class="fav-btn fav-lg${fav ? ' on' : ''}" data-fav="${p.id}" aria-label="Favoritar">
               <svg viewBox="0 0 24 24"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/></svg>
             </button>
