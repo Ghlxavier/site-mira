@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mira Beauty & Imports</title>
+  <meta name="claude:search" content="Loja online de beleza no estilo Sephora, com maquiagem, skincare, corpo e cabelos de marcas nacionais e importadas. A pessoa busca produtos, filtra por categoria, marca, origem e preço, vê fotos e notas da fragrância, monta a sacola com cupom de desconto e finaliza o pedido pelo WhatsApp. Visual vinho e rosé com tipografia serifada elegante.">
+  <meta name="description" content="Maquiagem, skincare e beleza — marcas nacionais e importadas.">
+  <link rel="icon" href="assets/logo.jpg">
+  <link rel="canonical" href="https://mirabeautyimports.com.br/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Mira Beauty & Imports">
+  <meta property="og:title" content="Mira Beauty & Imports">
+  <meta property="og:description" content="Maquiagem, skincare e beleza: marcas nacionais e importadas, 100% originais. Peça pelo WhatsApp.">
+  <meta property="og:url" content="https://mirabeautyimports.com.br/">
+  <meta property="og:image" content="https://mirabeautyimports.com.br/assets/logo.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@500;600;700&family=Jost:wght@300;400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div class="announce">
+    <span id="aviso-entrega">Retirada ou entrega local</span>
+    <span class="announce-sep">•</span>
+    <span>Até 3x sem juros</span>
+    <span class="announce-sep">•</span>
+    <span>Produtos 100% originais</span>
+  </div>
+
+  <header class="header">
+    <div class="header-main container">
+      <button class="icon-btn menu-toggle" aria-label="Abrir menu" data-action="open-menu">
+        <svg viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+      </button>
+      <a href="#/" class="brand" aria-label="Mira Beauty & Imports — início">
+        <img src="assets/logo.jpg" alt="" class="brand-logo">
+        <span class="brand-text">
+          <span class="brand-name">Mira</span>
+          <span class="brand-sub">Beauty &amp; Imports</span>
+        </span>
+      </a>
+      <form class="search" id="search-form" role="search">
+        <svg viewBox="0 0 24 24" class="search-icon"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input type="search" id="search-input" placeholder="Buscar produtos, marcas, categorias…" autocomplete="off">
+        <div class="search-suggest" id="search-suggest" hidden></div>
+      </form>
+      <nav class="header-actions">
+        <a href="#/favoritos" class="icon-btn" aria-label="Favoritos">
+          <svg viewBox="0 0 24 24"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/></svg>
+          <span class="badge" id="fav-count" hidden>0</span>
+        </a>
+        <button class="icon-btn" aria-label="Sacola" data-action="open-cart">
+          <svg viewBox="0 0 24 24"><path d="M5 8h14l-1 12H6L5 8z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/></svg>
+          <span class="badge" id="cart-count" hidden>0</span>
+        </button>
+      </nav>
+    </div>
+    <nav class="nav" id="nav" aria-label="Categorias">
+      <div class="nav-inner container" id="nav-inner"></div>
+    </nav>
+  </header>
+
+  <main id="app"></main>
+
+  <footer class="footer">
+    <div class="container footer-grid">
+      <div class="footer-brand">
+        <img src="assets/logo.jpg" alt="Mira Beauty & Imports" class="footer-logo">
+        <p>Maquiagem, skincare e beleza — as melhores marcas nacionais e importadas, com curadoria e carinho.</p>
+        <a class="footer-insta" id="insta-link" target="_blank" rel="noopener">
+          <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r=".8" fill="currentColor"/></svg>
+          @mira_beauty_imports
+        </a>
+      </div>
+      <div>
+        <h4>Comprar</h4>
+        <ul id="footer-cats"></ul>
+      </div>
+      <div>
+        <h4>Descobrir</h4>
+        <ul>
+          <li><a href="#/marcas">Marcas de A a Z</a></li>
+          <li><a href="#/loja?origem=nacional">Nacionais</a></li>
+          <li><a href="#/loja?origem=importado">Importados</a></li>
+          <li><a href="#/loja?ordem=novidades">Novidades</a></li>
+          <li><a href="#/loja?ofertas=1">Ofertas</a></li>
+        </ul>
+      </div>
+      <div>
+        <h4>Atendimento</h4>
+        <ul>
+          <li><a id="whats-link" target="_blank" rel="noopener">WhatsApp</a></li>
+          <li><a href="#/sobre">Sobre a Mira</a></li>
+          <li><a href="#/sobre">Trocas e devoluções</a></li>
+          <li><a href="#/sobre">Formas de pagamento</a></li>
+        </ul>
+      </div>
+    </div>
+    <div class="footer-bottom container">
+      <span>© <span id="ano"></span> Mira Beauty &amp; Imports. Todos os direitos reservados.</span>
+    </div>
+  </footer>
+
+  <!-- Menu mobile -->
+  <div class="overlay" id="overlay" data-action="close-all"></div>
+  <aside class="drawer drawer-left" id="menu-drawer" aria-label="Menu">
+    <div class="drawer-head">
+      <span class="drawer-title">Menu</span>
+      <button class="icon-btn" data-action="close-all" aria-label="Fechar"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+    </div>
+    <div class="drawer-body" id="menu-body"></div>
+  </aside>
+
+  <!-- Sacola -->
+  <aside class="drawer drawer-right" id="cart-drawer" aria-label="Sacola">
+    <div class="drawer-head">
+      <span class="drawer-title">Minha sacola</span>
+      <button class="icon-btn" data-action="close-all" aria-label="Fechar"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+    </div>
+    <div class="drawer-body" id="cart-body"></div>
+    <div class="drawer-foot" id="cart-foot"></div>
+  </aside>
+
+  <div class="toast" id="toast" role="status"></div>
+
+  <script src="js/config.js"></script>
+  <script src="js/produtos.js"></script>
+  <script src="js/arte.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
