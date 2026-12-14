@@ -9,6 +9,12 @@ const norm = s => String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase
 const slug = s => norm(s).replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
 const catPorId = id => CATEGORIAS.find(c => c.id === id);
 const produtoPorId = id => PRODUTOS.find(p => p.id === id);
+// Só aparece no site o que tem produto cadastrado (categorias, subcategorias, Nacionais, Ofertas)
+const CATS = CATEGORIAS
+  .map(c => ({ ...c, subs: c.subs.filter(s => PRODUTOS.some(p => p.categoria === c.id && p.sub === s)) }))
+  .filter(c => PRODUTOS.some(p => p.categoria === c.id));
+const TEM_NACIONAL = PRODUTOS.some(p => p.origem === 'nacional');
+const TEM_OFERTA = PRODUTOS.some(p => p.precoAntigo);
 const MARCAS = [...new Set(PRODUTOS.map(p => p.marca))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
 const marcaPorSlug = s => MARCAS.find(m => slug(m) === s);
 
@@ -112,7 +118,7 @@ function trilho(titulo, lista, link) {
 // ================== Navegação ==================
 function montarNav() {
   const destaquesMarcas = cat => [...new Set(PRODUTOS.filter(p => p.categoria === cat.id).map(p => p.marca))].slice(0, 6);
-  const itens = CATEGORIAS.map(c => `
+  const itens = CATS.map(c => `
     <div class="nav-item">
       <a href="#/loja?cat=${c.id}" class="nav-link">${c.nome}</a>
       <div class="mega">
@@ -128,7 +134,7 @@ function montarNav() {
           </div>
           <div class="mega-col">
             <h5>Por origem</h5>
-            <a href="#/loja?cat=${c.id}&origem=nacional">Nacionais</a>
+            ${TEM_NACIONAL ? `<a href="#/loja?cat=${c.id}&origem=nacional">Nacionais</a>` : ''}
             <a href="#/loja?cat=${c.id}&origem=importado">Importados</a>
           </div>
         </div>
@@ -136,33 +142,35 @@ function montarNav() {
     </div>`).join('');
   $('#nav-inner').innerHTML = itens + `
     <div class="nav-item"><a href="#/marcas" class="nav-link">Marcas</a></div>
-    <div class="nav-item"><a href="#/loja?origem=nacional" class="nav-link">Nacionais</a></div>
+    ${TEM_NACIONAL ? '<div class="nav-item"><a href="#/loja?origem=nacional" class="nav-link">Nacionais</a></div>' : ''}
     <div class="nav-item"><a href="#/loja?origem=importado" class="nav-link">Importados</a></div>
     <div class="nav-item"><a href="#/loja?ordem=novidades" class="nav-link">Novidades</a></div>
-    <div class="nav-item"><a href="#/loja?ofertas=1" class="nav-link nav-sale">Ofertas</a></div>`;
+    ${TEM_OFERTA ? '<div class="nav-item"><a href="#/loja?ofertas=1" class="nav-link nav-sale">Ofertas</a></div>' : ''}`;
 
-  $('#menu-body').innerHTML = CATEGORIAS.map(c => `
+  $('#menu-body').innerHTML = CATS.map(c => `
     <details class="m-group">
       <summary>${c.nome}</summary>
       <a href="#/loja?cat=${c.id}">Ver tudo</a>
       ${c.subs.map(s => `<a href="#/loja?cat=${c.id}&sub=${slug(s)}">${s}</a>`).join('')}
     </details>`).join('') + `
     <a class="m-link" href="#/marcas">Marcas de A a Z</a>
-    <a class="m-link" href="#/loja?origem=nacional">Nacionais</a>
+    ${TEM_NACIONAL ? '<a class="m-link" href="#/loja?origem=nacional">Nacionais</a>' : ''}
     <a class="m-link" href="#/loja?origem=importado">Importados</a>
     <a class="m-link" href="#/loja?ordem=novidades">Novidades</a>
-    <a class="m-link nav-sale" href="#/loja?ofertas=1">Ofertas</a>
+    ${TEM_OFERTA ? '<a class="m-link nav-sale" href="#/loja?ofertas=1">Ofertas</a>' : ''}
     <a class="m-link" href="#/favoritos">Meus favoritos</a>`;
 
-  $('#footer-cats').innerHTML = CATEGORIAS.map(c => `<li><a href="#/loja?cat=${c.id}">${c.nome}</a></li>`).join('');
+  if (!TEM_NACIONAL) document.querySelectorAll('[data-so="nacional"]').forEach(e => e.remove());
+  if (!TEM_OFERTA) document.querySelectorAll('[data-so="oferta"]').forEach(e => e.remove());
+  $('#footer-cats').innerHTML = CATS.map(c => `<li><a href="#/loja?cat=${c.id}">${c.nome}</a></li>`).join('');
 }
 
 // ================== Páginas ==================
 function paginaInicio() {
   const slides = [
-    { titulo: 'Beleza importada, pertinho de você', texto: 'Maquiagem, skincare e cuidados com o corpo das marcas que você ama, 100% originais.', link: '#/loja?origem=importado', cta: 'Ver importados' },
+    { titulo: 'Beleza importada, pertinho de você', texto: 'Cuidados com o corpo das marcas que você ama, 100% originais.', link: '#/loja?origem=importado', cta: 'Ver importados' },
     { titulo: 'Peças limitadas, escolhidas a dedo', texto: 'Cada produto chega em poucas unidades. Viu, amou? Garanta o seu.', link: '#/loja?ordem=novidades', cta: 'Ver novidades' },
-    { titulo: 'Atendimento de pertinho', texto: 'Tire suas dúvidas e finalize o pedido direto pelo WhatsApp.', link: '#/loja', cta: 'Ver todos os produtos' },
+    { titulo: 'Atendimento de pertinho', texto: 'Tire suas dúvidas direto pelo WhatsApp.', link: '#/loja', cta: 'Ver todos os produtos' },
   ];
   // Produtos com foto primeiro, para ilustrar o banner
   const vitrine = [...PRODUTOS].sort((a, b) => fotosProduto(b).length - fotosProduto(a).length).slice(0, 3);
@@ -171,10 +179,13 @@ function paginaInicio() {
     : '<div class="hero-art hero-art-1"><div class="hero-prod"><img src="assets/logo.jpg" alt="Mira Beauty & Imports"></div></div>';
   const primeiroDe = filtro => PRODUTOS.find(filtro);
   const tiles = [
-    ...CATEGORIAS.map(c => ({ nome: c.nome, link: `#/loja?cat=${c.id}`, p: primeiroDe(p => p.categoria === c.id) })),
-    { nome: 'Nacionais', link: '#/loja?origem=nacional', p: primeiroDe(p => p.origem === 'nacional') },
-    { nome: 'Importados', link: '#/loja?origem=importado', p: primeiroDe(p => p.origem === 'importado') },
-  ].filter(t => t.p);
+    // Enquanto só existe uma categoria, os atalhos são as subcategorias dela
+    ...(CATS.length === 1
+      ? CATS[0].subs.map(s => ({ nome: s, link: `#/loja?cat=${CATS[0].id}&sub=${slug(s)}`, p: primeiroDe(p => p.categoria === CATS[0].id && p.sub === s) }))
+      : CATS.map(c => ({ nome: c.nome, link: `#/loja?cat=${c.id}`, p: primeiroDe(p => p.categoria === c.id) }))),
+    TEM_NACIONAL && { nome: 'Nacionais', link: '#/loja?origem=nacional', p: primeiroDe(p => p.origem === 'nacional') },
+    TEM_NACIONAL && { nome: 'Importados', link: '#/loja?origem=importado', p: primeiroDe(p => p.origem === 'importado') },
+  ].filter(t => t && t.p);
 
   app.innerHTML = `
     <section class="hero">
@@ -204,19 +215,19 @@ function paginaInicio() {
 
     ${trilho('Mais vendidos', PRODUTOS.filter(p => p.maisVendido), '#/loja?ordem=avaliados')}
 
-    <section class="section container promo-duo">
+    <section class="section container promo-duo${TEM_NACIONAL ? '' : ' promo-uma'}">
       <a href="#/loja?origem=importado" class="promo promo-wine">
         <span class="eyebrow">Direto de fora</span>
         <h3>Importados</h3>
         <p>As marcas internacionais mais desejadas, 100% originais.</p>
         <span class="link-more">Explorar →</span>
       </a>
-      <a href="#/loja?origem=nacional" class="promo promo-blush">
+      ${TEM_NACIONAL ? `<a href="#/loja?origem=nacional" class="promo promo-blush">
         <span class="eyebrow">Feito no Brasil</span>
         <h3>Nacionais</h3>
         <p>Qualidade incrível das marcas brasileiras que a gente ama.</p>
         <span class="link-more">Explorar →</span>
-      </a>
+      </a>` : ''}
     </section>
 
     ${trilho('Novidades', PRODUTOS.filter(p => p.novo), '#/loja?ordem=novidades')}
@@ -350,15 +361,15 @@ function paginaLoja(params) {
           <div class="filters-head"><strong>Filtros</strong><button class="icon-btn" data-action="toggle-filters" aria-label="Fechar filtros"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
           <div class="f-group">
             <h4>Categoria</h4>
-            ${CATEGORIAS.map(c => `
+            ${CATS.map(c => `
               <a href="${link({ cat: cat && cat.id === c.id ? null : c.id, sub: null })}" class="f-opt${cat && cat.id === c.id ? ' on' : ''}">${c.nome}</a>
               ${cat && cat.id === c.id ? `<div class="f-subs">${c.subs.map(s => `<a href="${link({ sub: sub === s ? null : slug(s) })}" class="f-opt${sub === s ? ' on' : ''}">${s}</a>`).join('')}</div>` : ''}
             `).join('')}
           </div>
-          <div class="f-group">
+          ${TEM_NACIONAL ? `<div class="f-group">
             <h4>Origem</h4>
             ${[['nacional', 'Nacionais'], ['importado', 'Importados']].map(([v, n]) => `<a href="${link({ origem: origem === v ? null : v })}" class="f-check${origem === v ? ' on' : ''}"><span class="box"></span>${n}</a>`).join('')}
-          </div>
+          </div>` : ''}
           <div class="f-group">
             <h4>Marca</h4>
             <div class="f-scroll">
@@ -369,9 +380,9 @@ function paginaLoja(params) {
             <h4>Preço</h4>
             ${FAIXAS_PRECO.map(f => `<a href="${link({ preco: faixa && faixa.id === f.id ? null : f.id })}" class="f-check${faixa && faixa.id === f.id ? ' on' : ''}"><span class="box"></span>${f.nome}</a>`).join('')}
           </div>
-          <div class="f-group">
+          ${TEM_OFERTA ? `<div class="f-group">
             <a href="${link({ ofertas: ofertas ? null : '1' })}" class="f-check${ofertas ? ' on' : ''}"><span class="box"></span>Somente ofertas</a>
-          </div>
+          </div>` : ''}
         </aside>
         <div>
           ${lista.length ? `<div class="grid">${lista.map(cardProduto).join('')}</div>` : `
@@ -512,7 +523,7 @@ function paginaSobre() {
     <div class="container page prose">
       <nav class="crumbs"><a href="#/">Início</a> / Sobre</nav>
       <h1 class="page-title">Sobre a Mira</h1>
-      <p>A <strong>Mira Beauty &amp; Imports</strong> nasceu da paixão por beleza e do desejo de trazer para mais perto de você as marcas que todo mundo ama — nacionais e importadas — com curadoria, procedência garantida e um atendimento cheio de carinho.</p>
+      <p>A <strong>Mira Beauty &amp; Imports</strong> nasceu da paixão por beleza e do desejo de trazer para mais perto de você as marcas importadas que todo mundo ama, com curadoria, procedência garantida e um atendimento cheio de carinho.</p>
       <h2>Formas de pagamento</h2>
       <p>Pix, cartão de crédito em até ${LOJA.parcelasSemJuros}x sem juros e cartão de débito.</p>
       <h2>Entrega</h2>
@@ -697,7 +708,7 @@ function iniciarBusca() {
     const q = norm(input.value.trim());
     if (q.length < 2) { box.hidden = true; return; }
     const marcas = MARCAS.filter(m => norm(m).includes(q)).slice(0, 3);
-    const cats = CATEGORIAS.flatMap(c => [{ nome: c.nome, href: `#/loja?cat=${c.id}` }, ...c.subs.map(s => ({ nome: `${s} em ${c.nome}`, href: `#/loja?cat=${c.id}&sub=${slug(s)}`, chave: s }))])
+    const cats = CATS.flatMap(c => [{ nome: c.nome, href: `#/loja?cat=${c.id}` }, ...c.subs.map(s => ({ nome: `${s} em ${c.nome}`, href: `#/loja?cat=${c.id}&sub=${slug(s)}`, chave: s }))])
       .filter(c => norm(c.chave || c.nome).includes(q)).slice(0, 3);
     const prods = PRODUTOS.filter(p => norm(`${p.nome} ${p.marca}`).includes(q)).slice(0, 5);
     if (!marcas.length && !cats.length && !prods.length) {

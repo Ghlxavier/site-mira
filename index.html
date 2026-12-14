@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Mira Beauty & Imports</title>
-  <meta name="claude:search" content="Loja online de beleza no estilo Sephora, com maquiagem, skincare, corpo e cabelos de marcas nacionais e importadas. A pessoa busca produtos, filtra por categoria, marca, origem e preço, vê fotos e notas da fragrância, monta a sacola com cupom de desconto e finaliza o pedido pelo WhatsApp. Visual vinho e rosé com tipografia serifada elegante.">
-  <meta name="description" content="Maquiagem, skincare e beleza — marcas nacionais e importadas.">
+  <meta name="claude:search" content="Loja online de beleza no estilo Sephora, com hidratantes, body splash, manteigas e géis de banho importados. A pessoa busca produtos, filtra por categoria, marca, origem e preço, vê fotos e notas da fragrância, monta a sacola com cupom de desconto e finaliza o pedido pelo WhatsApp. Visual vinho e rosé com tipografia serifada elegante.">
+  <meta name="description" content="Hidratantes, body splash, manteigas e géis de banho importados, 100% originais.">
   <link rel="icon" href="favicon.ico" sizes="48x48">
   <link rel="icon" type="image/png" sizes="96x96" href="assets/favicon-96.png">
   <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
@@ -16,13 +16,13 @@
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Mira Beauty & Imports">
   <meta property="og:title" content="Mira Beauty & Imports">
-  <meta property="og:description" content="Maquiagem, skincare e beleza: marcas nacionais e importadas, 100% originais. Peça pelo WhatsApp.">
+  <meta property="og:description" content="Hidratantes, body splash, manteigas e géis de banho importados, 100% originais.">
   <meta property="og:url" content="https://mirabeautyimports.com.br/">
   <meta property="og:image" content="https://mirabeautyimports.com.br/assets/logo.jpg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@500;600;700&family=Jost:wght@300;400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/style.css?v=20261214b">
 </head>
 <body>
   <div class="announce">
@@ -72,7 +72,7 @@
     <div class="container footer-grid">
       <div class="footer-brand">
         <img src="assets/logo.jpg" alt="Mira Beauty & Imports" class="footer-logo">
-        <p>Maquiagem, skincare e beleza — as melhores marcas nacionais e importadas, com curadoria e carinho.</p>
+        <p>Cuidados com o corpo — as melhores marcas importadas, com curadoria e carinho.</p>
         <a class="footer-insta" id="insta-link" target="_blank" rel="noopener">
           <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r=".8" fill="currentColor"/></svg>
           @mira_beauty_imports
@@ -86,10 +86,10 @@
         <h4>Descobrir</h4>
         <ul>
           <li><a href="#/marcas">Marcas de A a Z</a></li>
-          <li><a href="#/loja?origem=nacional">Nacionais</a></li>
+          <li data-so="nacional"><a href="#/loja?origem=nacional">Nacionais</a></li>
           <li><a href="#/loja?origem=importado">Importados</a></li>
           <li><a href="#/loja?ordem=novidades">Novidades</a></li>
-          <li><a href="#/loja?ofertas=1">Ofertas</a></li>
+          <li data-so="oferta"><a href="#/loja?ofertas=1">Ofertas</a></li>
         </ul>
       </div>
       <div>
@@ -130,8 +130,8 @@
   <div class="toast" id="toast" role="status"></div>
 
   <script src="js/config.js"></script>
-  <script src="js/produtos.js?v=20261214a"></script>
+  <script src="js/produtos.js?v=20261214b"></script>
   <script src="js/arte.js"></script>
-  <script src="js/app.js?v=20261214a"></script>
+  <script src="js/app.js?v=20261214b"></script>
 </body>
 </html>

@@ -464,3 +464,4 @@ body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-a
 .hero-art-2 .hero-prod:nth-child(2) { margin: 0 -10px 30px; }
 .price-pix { font-size: 13px; font-weight: 600; color: #2e7d4f; }
 .price-lg .price-pix { font-size: 15px; }
+.promo-uma { grid-template-columns: 1fr; }
