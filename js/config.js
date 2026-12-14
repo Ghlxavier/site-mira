@@ -2,7 +2,7 @@
 const LOJA = {
   nome: 'Mira Beauty & Imports',
   // Número do WhatsApp com DDI + DDD, só números (ex.: 5511999998888)
-  whatsapp: '5500000000000',
+  whatsapp: '556196341007',
   instagram: 'https://www.instagram.com/mira_beauty_imports/',
   // Frete grátis acima deste valor (0 = sem frete grátis; aparece o texto de `entrega`)
   freteGratisAcima: 0,
