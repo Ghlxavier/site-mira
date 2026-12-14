@@ -24,11 +24,13 @@ let favoritos = lerStorage('mira-favoritos', []); // [id]
 let cupomCodigo = lerStorage('mira-cupom', null);
 
 // ---------- Estoque ----------
-const estoqueDe = p => p.emBreve ? 0 : (p.estoque ?? LOJA.estoquePadrao);
+// Produto "em breve" ou ainda sem preço não pode ser comprado
+const bloqueado = p => !!(p.emBreve || p.precoPendente);
+const estoqueDe = p => bloqueado(p) ? 0 : (p.estoque ?? LOJA.estoquePadrao);
 const naSacola = id => sacola.filter(i => i.id === id).reduce((s, i) => s + i.qtd, 0);
 const disponivel = p => Math.max(0, estoqueDe(p) - naSacola(p.id));
 const unidades = n => `${n} ${n === 1 ? 'unidade' : 'unidades'}`;
-const rotuloIndisponivel = p => p.emBreve ? 'Em breve' : 'Esgotado';
+const rotuloIndisponivel = p => p.emBreve ? 'Em breve' : p.precoPendente ? 'Preço em breve' : 'Esgotado';
 
 function avisoEstoque(p) {
   const e = estoqueDe(p);
@@ -444,7 +446,7 @@ function paginaProduto(id) {
               ${p.cores.map((c, i) => `<button class="swatch${i === 0 ? ' on' : ''}" style="--c:${c}" data-cor="${c}" aria-label="Cor ${i + 1}"></button>`).join('')}
             </div>` : ''}
           <div class="pdp-buy">
-            ${p.emBreve ? '' : `<div class="qty">
+            ${bloqueado(p) ? '' : `<div class="qty">
               <button data-qty="-1" aria-label="Diminuir">−</button>
               <span id="qty">1</span>
               <button data-qty="1" aria-label="Aumentar">+</button>
