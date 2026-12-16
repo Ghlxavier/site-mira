@@ -554,6 +554,7 @@ function rotear() {
   else if (partes[0] === 'produto') paginaProduto(partes[1]);
   else if (partes[0] === 'favoritos') paginaFavoritos();
   else if (partes[0] === 'sobre') paginaSobre();
+  else if (partes[0] === 'pedido') paginaPedido();
   else paginaNaoEncontrada();
 
   $('#search-input').value = params.get('q') || '';
@@ -645,10 +646,16 @@ function renderSacola() {
       <div class="cart-line cart-discount"><span>Desconto</span><span>− ${moeda(pix.desconto)}</span></div>` : ''}
     <div class="cart-total"><span>Total no Pix</span><strong>${moeda(pix.total)}</strong></div>
     <p class="muted small">ou ${moeda(cartao.total)} no cartão, em até ${LOJA.parcelasSemJuros}x de ${moeda(cartao.total / LOJA.parcelasSemJuros)}</p>
+    ${LOJA.pagamentoUrl ? `
+    <div class="pay-btns">
+      <button class="btn btn-big" data-pagar="pix">Pagar no Pix · ${moeda(pix.total)}</button>
+      <button class="btn btn-big btn-outline" data-pagar="cartao">Pagar no cartão · até ${LOJA.parcelasSemJuros}x de ${moeda(cartao.total / LOJA.parcelasSemJuros)}</button>
+    </div>
+    <p class="muted small pay-note">Pagamento seguro pelo Mercado Pago. Dúvidas? <a href="https://wa.me/${LOJA.whatsapp}" target="_blank" rel="noopener">Fale no WhatsApp</a></p>` : `
     <a class="btn btn-big btn-whats" href="${linkWhatsApp()}" target="_blank" rel="noopener">
       <svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 0 1-11.8 7L4 20l1.1-4A8 8 0 1 1 20 12z"/></svg>
       Finalizar pelo WhatsApp
-    </a>` : '';
+    </a>`}` : '';
 }
 
 function resumoSacola() {
@@ -670,6 +677,58 @@ function linkWhatsApp() {
   const msg = `Olá, Mira! Quero fazer este pedido:\n\n${linhas.join('\n')}\n\n${contas}`;
   return `https://wa.me/${LOJA.whatsapp}?text=${encodeURIComponent(msg)}`;
 }
+
+// ================== Pagamento (Mercado Pago) ==================
+async function pagar(metodo, botao) {
+  const { itens, cupom } = resumoSacola();
+  if (!itens.length) return;
+  $$('[data-pagar]').forEach(b => { b.disabled = true; });
+  botao.textContent = 'Abrindo o pagamento…';
+  try {
+    const r = await fetch(LOJA.pagamentoUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ metodo, cupom: cupom?.codigo, itens: itens.map(i => ({ id: i.p.id, qtd: i.qtd })) }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.url) throw new Error(d.erro || '');
+    salvarStorage('mira-pedido', {
+      ref: d.ref, metodo, total: Number(d.total),
+      linhas: itens.map(i => `• ${i.qtd}x ${i.p.marca} — ${i.p.nome}`),
+    });
+    location.href = d.url;
+  } catch (e) {
+    toast(e.message && !/fetch|network/i.test(e.message) ? e.message : 'Não deu para abrir o pagamento. Tente de novo ou fale no WhatsApp.');
+    renderSacola();
+  }
+}
+
+function paginaPedido() {
+  const q = new URLSearchParams(location.search);
+  const status = q.get('pagamento');
+  let pedido = null;
+  try { pedido = JSON.parse(localStorage.getItem('mira-pedido')); } catch {}
+  const ref = q.get('ref') || pedido?.ref || '';
+  const aprovado = status === 'aprovado';
+  if (aprovado && pedido?.ref === ref && sacola.length) { sacola = []; salvarSacola(); }
+  const msg = `Oi, Mira! ${aprovado ? 'Acabei de pagar' : 'Fiz'} o pedido ${ref} pelo site${pedido ? ` (${pedido.metodo === 'pix' ? 'Pix' : 'cartão'}, ${moeda(pedido.total)})` : ''}:\n\n${(pedido?.linhas || []).join('\n')}\n\nQuero combinar a entrega/retirada.`;
+  const titulo = aprovado ? 'Pagamento aprovado!' : status === 'pendente' ? 'Pagamento em análise' : 'Pagamento não concluído';
+  const texto = aprovado ? `Obrigada pela compra! Seu pedido é o <strong>${esc(ref)}</strong>. Agora é só mandar uma mensagem para combinar a entrega ou a retirada.`
+    : status === 'pendente' ? 'Assim que o Mercado Pago confirmar, a gente te avisa. Se quiser, mande uma mensagem com o número do pedido.'
+    : 'O pagamento não foi aprovado. Seus produtos continuam na sacola para tentar de novo.';
+  app.innerHTML = `
+    <div class="container page"><div class="empty">
+      <h3>${titulo}</h3>
+      <p>${texto}</p>
+      ${aprovado || status === 'pendente' ? `<a class="btn btn-whats" href="https://wa.me/${LOJA.whatsapp}?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">Enviar pedido no WhatsApp</a>`
+        : `<a href="#/loja" class="btn">Voltar para a loja</a>`}
+    </div></div>`;
+}
+
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-pagar]');
+  if (b) pagar(b.dataset.pagar, b);
+});
 
 // ================== Favoritos ==================
 function alternarFavorito(id) {

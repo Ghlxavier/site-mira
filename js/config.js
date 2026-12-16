@@ -8,6 +8,8 @@ const LOJA = {
   freteGratisAcima: 0,
   entrega: 'Retirada ou entrega local',
   parcelasSemJuros: 3,
+  // Endereço do servidor de pagamento (Mercado Pago). Vazio = só finaliza pelo WhatsApp.
+  pagamentoUrl: '',
   // Quantidade de cada produto quando o produto não diz `estoque`
   estoquePadrao: 3,
 };
