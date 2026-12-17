@@ -1,3 +1,12 @@
 name = "mira-pagamento"
 main = "worker.js"
 compatibility_date = "2026-12-01"
+
+# Banco de dados (pedidos e estoque)
+[[kv_namespaces]]
+binding = "MIRA"
+id = "6f9f184808ca43019b01d3cd7051883e"
+
+# Confere os pagamentos pendentes a cada minuto
+[triggers]
+crons = ["* * * * *"]

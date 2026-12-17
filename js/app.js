@@ -649,6 +649,10 @@ function renderSacola() {
     <div class="cart-total"><span>Total no Pix</span><strong>${moeda(pix.total)}</strong></div>
     <p class="muted small">ou ${moeda(cartao.total)} no cartão, em até ${LOJA.parcelasSemJuros}x de ${moeda(cartao.total / LOJA.parcelasSemJuros)}</p>
     ${LOJA.pagamentoUrl ? `
+    <div class="cliente">
+      <input id="cli-nome" placeholder="Seu nome" autocomplete="name" aria-label="Seu nome" value="${esc(cliente().nome || '')}">
+      <input id="cli-whats" placeholder="Seu WhatsApp com DDD" inputmode="tel" autocomplete="tel" aria-label="Seu WhatsApp com DDD" value="${esc(cliente().whatsapp || '')}">
+    </div>
     <div class="pay-btns">
       <button class="btn btn-big" data-pagar="pix">Pagar no Pix · ${moeda(pix.total)}</button>
       <button class="btn btn-big btn-outline" data-pagar="cartao">Pagar no cartão · até ${LOJA.parcelasSemJuros}x de ${moeda(cartao.total / LOJA.parcelasSemJuros)}</button>
@@ -681,10 +685,23 @@ function linkWhatsApp() {
 }
 
 // ================== Pagamento (Mercado Pago) ==================
+function cliente() {
+  try { return JSON.parse(localStorage.getItem('mira-cliente')) || {}; } catch { return {}; }
+}
+document.addEventListener('input', e => {
+  if (e.target.id === 'cli-nome' || e.target.id === 'cli-whats') {
+    localStorage.setItem('mira-cliente', JSON.stringify({ nome: $('#cli-nome')?.value.trim(), whatsapp: $('#cli-whats')?.value.trim() }));
+  }
+});
+
 async function pagar(metodo, botao) {
   const { itens, cupom } = resumoSacola();
   if (!itens.length) return;
   if (metodo === 'pix' && LOJA.pix?.chave) return pagarPixDireto();
+  const { nome, whatsapp } = cliente();
+  if (!nome || nome.length < 2) { toast('Preencha seu nome para continuar'); $('#cli-nome')?.focus(); return; }
+  const fone = String(whatsapp || '').replace(/\D/g, '');
+  if (fone.length < 10 || fone.length > 13) { toast('Preencha seu WhatsApp com DDD'); $('#cli-whats')?.focus(); return; }
   $$('[data-pagar]').forEach(b => { b.disabled = true; });
   botao.textContent = 'Abrindo o pagamento…';
   // A aba precisa ser aberta já no clique (senão o celular bloqueia); o endereço vem depois
@@ -693,7 +710,7 @@ async function pagar(metodo, botao) {
     const r = await fetch(LOJA.pagamentoUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ metodo, cupom: cupom?.codigo, itens: itens.map(i => ({ id: i.p.id, qtd: i.qtd })) }),
+      body: JSON.stringify({ metodo, nome, whatsapp: fone, cupom: cupom?.codigo, itens: itens.map(i => ({ id: i.p.id, qtd: i.qtd })) }),
     });
     const d = await r.json().catch(() => ({}));
     if (!r.ok || !d.url) throw new Error(d.erro || '');
@@ -808,7 +825,7 @@ function paginaPedido() {
       localStorage.setItem('mira-pedido', JSON.stringify(pedido));
       sacola = []; salvarSacola();
     }
-    const msg = `Oi, Mira! ${aprovado ? 'Acabei de pagar' : 'Fiz'} o pedido ${ref} pelo site${pedido ? ` (${pedido.metodo === 'pix' ? 'Pix' : 'cartão'}, ${moeda(pedido.total)})` : ''}:\n\n${(pedido?.linhas || []).join('\n')}\n\nQuero combinar a entrega/retirada.`;
+    const msg = `Oi, Mira! ${cliente().nome ? `Aqui é ${cliente().nome}. ` : ''}${aprovado ? 'Acabei de pagar' : 'Fiz'} o pedido ${ref} pelo site${pedido ? ` (${pedido.metodo === 'pix' ? 'Pix' : 'cartão'}, ${moeda(pedido.total)})` : ''}:\n\n${(pedido?.linhas || []).join('\n')}\n\nQuero combinar a entrega/retirada.`;
     const textos = {
       aprovado: ['Pagamento aprovado!', `Obrigada pela compra! Seu pedido é o <strong>${esc(ref)}</strong>. Agora é só mandar uma mensagem para combinar a entrega ou a retirada.`],
       conferindo: ['Conferindo seu pagamento…', 'Só um instante, estamos confirmando com o Mercado Pago.'],
@@ -970,6 +987,18 @@ iniciarBusca();
 atualizarContadores();
 renderSacola();
 window.addEventListener('hashchange', rotear);
+
+// Estoque real (baixa sozinho quando um pedido é pago)
+if (LOJA.pagamentoUrl) {
+  fetch(`${LOJA.pagamentoUrl}?estoque`).then(r => r.ok ? r.json() : {}).then(banco => {
+    let mudou = false;
+    for (const [id, qtd] of Object.entries(banco)) {
+      const p = produtoPorId(id);
+      if (p && typeof qtd === 'number' && p.estoque !== qtd) { p.estoque = qtd; mudou = true; }
+    }
+    if (mudou && !location.hash.startsWith('#/pedido') && !location.hash.startsWith('#/pix')) { rotear(); renderSacola(); }
+  }).catch(() => {});
+}
 if (new URLSearchParams(location.search).has('pagamento') && !location.hash.startsWith('#/pedido')) {
   history.replaceState(null, '', location.pathname + location.search + '#/pedido');
 }
