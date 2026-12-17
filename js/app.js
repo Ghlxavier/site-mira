@@ -542,7 +542,8 @@ function paginaNaoEncontrada() {
 // ================== Roteador ==================
 function rotear() {
   const hash = location.hash.slice(1) || '/';
-  const [caminho, query] = hash.split('?');
+  const [caminhoBruto, query] = hash.split('?');
+  const caminho = caminhoBruto.split('&')[0];
   const params = new URLSearchParams(query || '');
   const partes = caminho.split('/').filter(Boolean);
   fecharTudo();
@@ -693,7 +694,7 @@ async function pagar(metodo, botao) {
     const d = await r.json().catch(() => ({}));
     if (!r.ok || !d.url) throw new Error(d.erro || '');
     salvarStorage('mira-pedido', {
-      ref: d.ref, metodo, total: Number(d.total),
+      id: d.id, ref: d.ref, metodo, total: Number(d.total),
       linhas: itens.map(i => `• ${i.qtd}x ${i.p.marca} — ${i.p.nome}`),
     });
     location.href = d.url;
@@ -705,24 +706,58 @@ async function pagar(metodo, botao) {
 
 function paginaPedido() {
   const q = new URLSearchParams(location.search);
-  const status = q.get('pagamento');
   let pedido = null;
   try { pedido = JSON.parse(localStorage.getItem('mira-pedido')); } catch {}
-  const ref = q.get('ref') || pedido?.ref || '';
-  const aprovado = status === 'aprovado';
-  if (aprovado && pedido?.ref === ref && sacola.length) { sacola = []; salvarSacola(); }
-  const msg = `Oi, Mira! ${aprovado ? 'Acabei de pagar' : 'Fiz'} o pedido ${ref} pelo site${pedido ? ` (${pedido.metodo === 'pix' ? 'Pix' : 'cartão'}, ${moeda(pedido.total)})` : ''}:\n\n${(pedido?.linhas || []).join('\n')}\n\nQuero combinar a entrega/retirada.`;
-  const titulo = aprovado ? 'Pagamento aprovado!' : status === 'pendente' ? 'Pagamento em análise' : 'Pagamento não concluído';
-  const texto = aprovado ? `Obrigada pela compra! Seu pedido é o <strong>${esc(ref)}</strong>. Agora é só mandar uma mensagem para combinar a entrega ou a retirada.`
-    : status === 'pendente' ? 'Assim que o Mercado Pago confirmar, a gente te avisa. Se quiser, mande uma mensagem com o número do pedido.'
-    : 'O pagamento não foi aprovado. Seus produtos continuam na sacola para tentar de novo.';
-  app.innerHTML = `
-    <div class="container page"><div class="empty">
-      <h3>${titulo}</h3>
-      <p>${texto}</p>
-      ${aprovado || status === 'pendente' ? `<a class="btn btn-whats" href="https://wa.me/${LOJA.whatsapp}?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">Enviar pedido no WhatsApp</a>`
-        : `<a href="#/loja" class="btn">Voltar para a loja</a>`}
-    </div></div>`;
+  const ref = q.get('ref') || q.get('external_reference') || pedido?.ref || '';
+  const doMP = { approved: 'aprovado', pending: 'pendente', in_process: 'pendente', rejected: 'recusado', failure: 'recusado' };
+  let situacao = q.get('pagamento') || doMP[q.get('status') || q.get('collection_status')] || 'pendente';
+  if (situacao === 'aprovado' && pedido?.metodo === 'pix' && !pedido?.confirmado) situacao = 'conferindo';
+
+  const desenhar = () => {
+    const aprovado = situacao === 'aprovado';
+    if (aprovado && pedido && pedido.ref === ref && !pedido.confirmado) {
+      pedido.confirmado = true;
+      localStorage.setItem('mira-pedido', JSON.stringify(pedido));
+      sacola = []; salvarSacola();
+    }
+    const msg = `Oi, Mira! ${aprovado ? 'Acabei de pagar' : 'Fiz'} o pedido ${ref} pelo site${pedido ? ` (${pedido.metodo === 'pix' ? 'Pix' : 'cartão'}, ${moeda(pedido.total)})` : ''}:\n\n${(pedido?.linhas || []).join('\n')}\n\nQuero combinar a entrega/retirada.`;
+    const textos = {
+      aprovado: ['Pagamento aprovado!', `Obrigada pela compra! Seu pedido é o <strong>${esc(ref)}</strong>. Agora é só mandar uma mensagem para combinar a entrega ou a retirada.`],
+      conferindo: ['Conferindo seu pagamento…', 'Só um instante, estamos confirmando com o Mercado Pago.'],
+      pendente: ['Aguardando o pagamento', 'Assim que o Mercado Pago confirmar, esta página atualiza sozinha. Se já pagou, pode mandar o pedido no WhatsApp.'],
+      recusado: ['Pagamento não concluído', 'O pagamento não foi aprovado. Seus produtos continuam na sacola para tentar de novo.'],
+    };
+    const [titulo, texto] = textos[situacao] || textos.pendente;
+    if (!location.hash.startsWith('#/pedido')) return;
+    app.innerHTML = `
+      <div class="container page"><div class="empty">
+        <h3>${titulo}</h3>
+        <p>${texto}</p>
+        ${situacao === 'recusado' ? `<a href="#/loja" class="btn">Voltar para a loja</a>`
+          : situacao === 'conferindo' ? ''
+          : `<a class="btn btn-whats" href="https://wa.me/${LOJA.whatsapp}?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">Enviar pedido no WhatsApp</a>`}
+      </div></div>`;
+  };
+  desenhar();
+
+  // Pergunta ao servidor se o pagamento já caiu (o Pix é confirmado alguns segundos depois)
+  if (!pedido?.id || !LOJA.pagamentoUrl || pedido.ref !== ref || pedido.confirmado) {
+    if (situacao === 'conferindo') { situacao = 'pendente'; desenhar(); }
+    return;
+  }
+  let tentativas = 0;
+  const conferir = async () => {
+    if (!location.hash.startsWith('#/pedido')) return;
+    try {
+      const r = await fetch(`${LOJA.pagamentoUrl}?pedido=${encodeURIComponent(pedido.id)}`);
+      const d = await r.json();
+      if (r.ok && d.situacao) situacao = d.situacao;
+    } catch {}
+    if (situacao === 'conferindo') situacao = 'pendente';
+    desenhar();
+    if (situacao === 'pendente' && ++tentativas < 45) setTimeout(conferir, 4000);
+  };
+  conferir();
 }
 
 document.addEventListener('click', e => {
@@ -847,4 +882,7 @@ iniciarBusca();
 atualizarContadores();
 renderSacola();
 window.addEventListener('hashchange', rotear);
+if (new URLSearchParams(location.search).has('pagamento') && !location.hash.startsWith('#/pedido')) {
+  history.replaceState(null, '', location.pathname + location.search + '#/pedido');
+}
 rotear();

@@ -9,7 +9,7 @@ const PARCELAS = 3;
 function cors(origem) {
   return {
     'Access-Control-Allow-Origin': ORIGENS.includes(origem) ? origem : SITE,
-    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type',
     'Vary': 'Origin',
   };
@@ -55,6 +55,19 @@ export default {
   async fetch(req, env) {
     const origem = req.headers.get('Origin') || '';
     if (req.method === 'OPTIONS') return new Response(null, { headers: cors(origem) });
+    // Consulta se um pedido já foi pago: GET ?pedido=ID_DO_PEDIDO
+    if (req.method === 'GET') {
+      const id = new URL(req.url).searchParams.get('pedido') || '';
+      if (!/^[A-Z0-9]{10,40}$/.test(id)) return resposta({ erro: 'Pedido inválido' }, 400, origem);
+      const r = await fetch(`https://api.mercadopago.com/v1/orders/${id}`, {
+        headers: { 'Authorization': `Bearer ${env.MP_ACCESS_TOKEN}` },
+      });
+      const o = await r.json().catch(() => ({}));
+      if (!r.ok || !String(o.external_reference || '').startsWith('MIRA-')) return resposta({ erro: 'Pedido não encontrado' }, 404, origem);
+      const pago = o.status === 'processed' || o.status_detail === 'accredited';
+      const falhou = ['failed', 'canceled', 'expired', 'refunded', 'charged_back'].includes(o.status);
+      return resposta({ situacao: pago ? 'aprovado' : falhou ? 'recusado' : 'pendente', ref: o.external_reference, total: o.total_amount }, 200, origem);
+    }
     if (req.method !== 'POST') return resposta({ erro: 'Use POST' }, 405, origem);
 
     let corpo;
@@ -90,9 +103,10 @@ export default {
       config: {
         statement_descriptor: 'MIRABEAUTY',
         online: {
-          success_url: `${SITE}/?pagamento=aprovado&ref=${ref}#/pedido`,
-          pending_url: `${SITE}/?pagamento=pendente&ref=${ref}#/pedido`,
-          failure_url: `${SITE}/?pagamento=recusado&ref=${ref}#/pedido`,
+          // Sem "#" no endereço: o Mercado Pago acrescenta parâmetros no fim e quebrava a rota
+          success_url: `${SITE}/?pagamento=aprovado&ref=${ref}`,
+          pending_url: `${SITE}/?pagamento=pendente&ref=${ref}`,
+          failure_url: `${SITE}/?pagamento=recusado&ref=${ref}`,
           auto_return: 'approved',
         },
         payment_method: metodo === 'pix'
@@ -119,6 +133,6 @@ export default {
       console.log('Mercado Pago recusou', r.status, JSON.stringify(dados));
       return resposta({ erro: 'Não foi possível abrir o pagamento', detalhe: dados.errors || dados.message || r.status }, 502, origem);
     }
-    return resposta({ url: dados.checkout_url, ref, total: reais(total) }, 200, origem);
+    return resposta({ url: dados.checkout_url, id: dados.id, ref, total: reais(total) }, 200, origem);
   },
 };
