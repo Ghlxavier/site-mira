@@ -55,18 +55,20 @@ export default {
   async fetch(req, env) {
     const origem = req.headers.get('Origin') || '';
     if (req.method === 'OPTIONS') return new Response(null, { headers: cors(origem) });
-    // Consulta se um pedido já foi pago: GET ?pedido=ID_DO_PEDIDO
+    // Consulta se um pedido já foi pago: GET ?ref=MIRA-...
+    // (busca os pagamentos com essa referência; é o que mostra o Pix aprovado na hora)
     if (req.method === 'GET') {
-      const id = new URL(req.url).searchParams.get('pedido') || '';
-      if (!/^[A-Z0-9]{10,40}$/.test(id)) return resposta({ erro: 'Pedido inválido' }, 400, origem);
-      const r = await fetch(`https://api.mercadopago.com/v1/orders/${id}`, {
+      const ref = new URL(req.url).searchParams.get('ref') || '';
+      if (!/^MIRA-[A-Z0-9-]{5,40}$/.test(ref)) return resposta({ erro: 'Pedido inválido' }, 400, origem);
+      const r = await fetch(`https://api.mercadopago.com/v1/payments/search?external_reference=${encodeURIComponent(ref)}&sort=date_created&criteria=desc`, {
         headers: { 'Authorization': `Bearer ${env.MP_ACCESS_TOKEN}` },
       });
-      const o = await r.json().catch(() => ({}));
-      if (!r.ok || !String(o.external_reference || '').startsWith('MIRA-')) return resposta({ erro: 'Pedido não encontrado' }, 404, origem);
-      const pago = o.status === 'processed' || o.status_detail === 'accredited';
-      const falhou = ['failed', 'canceled', 'expired', 'refunded', 'charged_back'].includes(o.status);
-      return resposta({ situacao: pago ? 'aprovado' : falhou ? 'recusado' : 'pendente', ref: o.external_reference, total: o.total_amount }, 200, origem);
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) return resposta({ erro: 'Não foi possível consultar' }, 502, origem);
+      const st = (d.results || []).map(p => p.status);
+      const situacao = st.includes('approved') ? 'aprovado'
+        : st.some(x => ['pending', 'in_process', 'authorized'].includes(x)) || !st.length ? 'pendente' : 'recusado';
+      return resposta({ situacao, ref }, 200, origem);
     }
     if (req.method !== 'POST') return resposta({ erro: 'Use POST' }, 405, origem);
 

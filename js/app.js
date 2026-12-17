@@ -687,6 +687,8 @@ async function pagar(metodo, botao) {
   if (metodo === 'pix' && LOJA.pix?.chave) return pagarPixDireto();
   $$('[data-pagar]').forEach(b => { b.disabled = true; });
   botao.textContent = 'Abrindo o pagamento…';
+  // A aba precisa ser aberta já no clique (senão o celular bloqueia); o endereço vem depois
+  const janela = window.open('', '_blank');
   try {
     const r = await fetch(LOJA.pagamentoUrl, {
       method: 'POST',
@@ -696,11 +698,18 @@ async function pagar(metodo, botao) {
     const d = await r.json().catch(() => ({}));
     if (!r.ok || !d.url) throw new Error(d.erro || '');
     salvarStorage('mira-pedido', {
-      id: d.id, ref: d.ref, metodo, total: Number(d.total),
+      id: d.id, ref: d.ref, metodo, total: Number(d.total), url: d.url,
       linhas: itens.map(i => `• ${i.qtd}x ${i.p.marca} — ${i.p.nome}`),
     });
-    location.href = d.url;
+    if (janela && !janela.closed) {
+      janela.location.href = d.url;
+      history.pushState(null, '', `${location.pathname}?pagamento=pendente&ref=${encodeURIComponent(d.ref)}#/pedido`);
+      rotear();
+    } else {
+      location.href = d.url;
+    }
   } catch (e) {
+    if (janela && !janela.closed) janela.close();
     toast(e.message && !/fetch|network/i.test(e.message) ? e.message : 'Não deu para abrir o pagamento. Tente de novo ou fale no WhatsApp.');
     renderSacola();
   }
@@ -803,7 +812,7 @@ function paginaPedido() {
     const textos = {
       aprovado: ['Pagamento aprovado!', `Obrigada pela compra! Seu pedido é o <strong>${esc(ref)}</strong>. Agora é só mandar uma mensagem para combinar a entrega ou a retirada.`],
       conferindo: ['Conferindo seu pagamento…', 'Só um instante, estamos confirmando com o Mercado Pago.'],
-      pendente: ['Aguardando o pagamento', 'Assim que o Mercado Pago confirmar, esta página atualiza sozinha. Se já pagou, pode mandar o pedido no WhatsApp.'],
+      pendente: ['Aguardando o pagamento', 'Pague na aba do Mercado Pago. Assim que o pagamento for aprovado, esta página confirma sozinha — pode deixar ela aberta.'],
       recusado: ['Pagamento não concluído', 'O pagamento não foi aprovado. Seus produtos continuam na sacola para tentar de novo.'],
     };
     const [titulo, texto] = textos[situacao] || textos.pendente;
@@ -814,13 +823,13 @@ function paginaPedido() {
         <p>${texto}</p>
         ${situacao === 'recusado' ? `<a href="#/loja" class="btn">Voltar para a loja</a>`
           : situacao === 'conferindo' ? ''
-          : `<a class="btn btn-whats" href="https://wa.me/${LOJA.whatsapp}?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">Enviar pedido no WhatsApp</a>`}
+          : `${situacao === 'pendente' && pedido?.url && pedido.ref === ref ? `<a class="btn btn-outline" href="${esc(pedido.url)}" target="_blank" rel="noopener" style="margin-right:8px">Abrir o pagamento</a>` : ''}<a class="btn btn-whats" href="https://wa.me/${LOJA.whatsapp}?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">Enviar pedido no WhatsApp</a>`}
       </div></div>`;
   };
   desenhar();
 
   // Pergunta ao servidor se o pagamento já caiu (o Pix é confirmado alguns segundos depois)
-  if (!pedido?.id || !LOJA.pagamentoUrl || pedido.ref !== ref || pedido.confirmado) {
+  if (!ref.startsWith('MIRA-') || !LOJA.pagamentoUrl || (pedido?.ref === ref && pedido.confirmado)) {
     if (situacao === 'conferindo') { situacao = 'pendente'; desenhar(); }
     return;
   }
@@ -828,13 +837,13 @@ function paginaPedido() {
   const conferir = async () => {
     if (!location.hash.startsWith('#/pedido')) return;
     try {
-      const r = await fetch(`${LOJA.pagamentoUrl}?pedido=${encodeURIComponent(pedido.id)}`);
+      const r = await fetch(`${LOJA.pagamentoUrl}?ref=${encodeURIComponent(ref)}`);
       const d = await r.json();
       if (r.ok && d.situacao) situacao = d.situacao;
     } catch {}
     if (situacao === 'conferindo') situacao = 'pendente';
     desenhar();
-    if (situacao === 'pendente' && ++tentativas < 45) setTimeout(conferir, 4000);
+    if (situacao === 'pendente' && ++tentativas < 300) setTimeout(conferir, 3000);
   };
   conferir();
 }
