@@ -100,7 +100,6 @@ export default {
           : {
               not_allowed_types: ['bank_transfer', 'ticket'],
               max_installments: PARCELAS,
-              installments: { interest_free: { type: 'range', values: [1, PARCELAS] } },
             },
       },
     };

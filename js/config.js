@@ -9,7 +9,7 @@ const LOJA = {
   entrega: 'Retirada ou entrega local',
   parcelasSemJuros: 3,
   // Endereço do servidor de pagamento (Mercado Pago). Vazio = só finaliza pelo WhatsApp.
-  pagamentoUrl: '',
+  pagamentoUrl: 'https://mira-pagamento.gustavohlxavier.workers.dev',
   // Quantidade de cada produto quando o produto não diz `estoque`
   estoquePadrao: 3,
 };
