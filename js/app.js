@@ -556,6 +556,7 @@ function rotear() {
   else if (partes[0] === 'favoritos') paginaFavoritos();
   else if (partes[0] === 'sobre') paginaSobre();
   else if (partes[0] === 'pedido') paginaPedido();
+  else if (partes[0] === 'pix') paginaPix();
   else paginaNaoEncontrada();
 
   $('#search-input').value = params.get('q') || '';
@@ -683,6 +684,7 @@ function linkWhatsApp() {
 async function pagar(metodo, botao) {
   const { itens, cupom } = resumoSacola();
   if (!itens.length) return;
+  if (metodo === 'pix' && LOJA.pix?.chave) return pagarPixDireto();
   $$('[data-pagar]').forEach(b => { b.disabled = true; });
   botao.textContent = 'Abrindo o pagamento…';
   try {
@@ -702,6 +704,83 @@ async function pagar(metodo, botao) {
     toast(e.message && !/fetch|network/i.test(e.message) ? e.message : 'Não deu para abrir o pagamento. Tente de novo ou fale no WhatsApp.');
     renderSacola();
   }
+}
+
+// ---------- Pix direto (sem Mercado Pago, sem taxa) ----------
+// Monta o "Pix copia e cola" (padrão BR Code do Banco Central) com o valor do pedido
+function codigoPix(valor, txid) {
+  const campo = (id, v) => id + String(v.length).padStart(2, '0') + v;
+  const limpar = (t, max) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^A-Za-z0-9 ]/g, '').toUpperCase().slice(0, max).trim();
+  const chave = LOJA.pix.chave.includes('@') ? LOJA.pix.chave.trim().toLowerCase() : LOJA.pix.chave.trim();
+  const corpo = campo('00', '01')
+    + campo('26', campo('00', 'br.gov.bcb.pix') + campo('01', chave))
+    + campo('52', '0000') + campo('53', '986') + campo('54', valor.toFixed(2))
+    + campo('58', 'BR') + campo('59', limpar(LOJA.pix.nome, 25)) + campo('60', limpar(LOJA.pix.cidade, 15))
+    + campo('62', campo('05', txid.slice(0, 25)))
+    + '6304';
+  let crc = 0xFFFF;
+  for (const c of corpo) {
+    crc ^= c.charCodeAt(0) << 8;
+    for (let i = 0; i < 8; i++) crc = crc & 0x8000 ? ((crc << 1) ^ 0x1021) & 0xFFFF : (crc << 1) & 0xFFFF;
+  }
+  return corpo + crc.toString(16).toUpperCase().padStart(4, '0');
+}
+
+function pagarPixDireto() {
+  const { itens, pix } = resumoSacola();
+  const ref = 'MIRA' + Date.now().toString(36).toUpperCase() + Math.random().toString(36).slice(2, 5).toUpperCase();
+  salvarStorage('mira-pedido', {
+    ref, metodo: 'pix-direto', total: pix.total,
+    linhas: itens.map(i => `• ${i.qtd}x ${i.p.marca} — ${i.p.nome}`),
+    codigo: codigoPix(pix.total, ref),
+  });
+  location.hash = '#/pix';
+}
+
+function carregarQr() {
+  if (window.qrcode) return Promise.resolve();
+  return new Promise((ok, erro) => {
+    const s = document.createElement('script');
+    s.src = 'js/qrcode.js?v=1'; s.onload = ok; s.onerror = erro;
+    document.head.appendChild(s);
+  });
+}
+
+function paginaPix() {
+  let pedido = null;
+  try { pedido = JSON.parse(localStorage.getItem('mira-pedido')); } catch {}
+  if (!pedido || pedido.metodo !== 'pix-direto') { location.hash = '#/loja'; return; }
+  const msg = `Oi, Mira! Paguei o pedido ${pedido.ref} no Pix (${moeda(pedido.total)}):\n\n${pedido.linhas.join('\n')}\n\nSegue o comprovante. Quero combinar a entrega/retirada.`;
+  app.innerHTML = `
+    <div class="container page pix-page">
+      <h1 class="page-title">Pague com Pix</h1>
+      <p class="pix-valor">${moeda(pedido.total)}</p>
+      <p class="muted">Pedido <strong>${esc(pedido.ref)}</strong> · para ${esc(LOJA.pix.nome)}</p>
+      <div class="pix-qr" id="pix-qr" aria-label="QR Code do Pix"></div>
+      <label class="pix-label" for="pix-code">Pix copia e cola</label>
+      <textarea id="pix-code" class="pix-code" readonly rows="3">${esc(pedido.codigo)}</textarea>
+      <button class="btn btn-big" id="pix-copiar">Copiar código Pix</button>
+      <ol class="pix-passos">
+        <li>Abra o app do seu banco e escolha pagar com Pix (QR Code ou copia e cola).</li>
+        <li>Confira o valor e o nome e conclua o pagamento.</li>
+        <li>Mande o comprovante no WhatsApp para combinar a entrega ou a retirada.</li>
+      </ol>
+      <a class="btn btn-big btn-whats" id="pix-whats" href="https://wa.me/${LOJA.whatsapp}?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">Já paguei, enviar comprovante</a>
+      <p class="muted small">O pedido é confirmado assim que a Mira conferir o pagamento.</p>
+    </div>`;
+  carregarQr().then(() => {
+    const qr = qrcode(0, 'M');
+    qr.addData(pedido.codigo);
+    qr.make();
+    $('#pix-qr').innerHTML = qr.createSvgTag({ cellSize: 5, margin: 2, scalable: true });
+  }).catch(() => { $('#pix-qr').hidden = true; });
+  $('#pix-copiar').addEventListener('click', async e => {
+    try { await navigator.clipboard.writeText(pedido.codigo); }
+    catch { $('#pix-code').select(); document.execCommand('copy'); }
+    e.target.textContent = 'Código copiado!';
+    setTimeout(() => { e.target.textContent = 'Copiar código Pix'; }, 2500);
+  });
+  $('#pix-whats').addEventListener('click', () => { sacola = []; salvarSacola(); });
 }
 
 function paginaPedido() {

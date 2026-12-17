@@ -468,3 +468,11 @@ body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-a
 .pay-btns { display: grid; gap: 10px; margin-top: 12px; }
 .pay-btns .btn-big { height: 48px; font-size: 14px; }
 .pay-note { text-align: center; margin-top: 10px; }
+.pix-page { max-width: 440px; text-align: center; }
+.pix-valor { font-family: var(--serif); font-size: 36px; color: var(--vinho); margin: 4px 0; }
+.pix-qr { width: 240px; max-width: 80%; margin: 20px auto; }
+.pix-qr svg { width: 100%; height: auto; display: block; }
+.pix-label { display: block; text-align: left; font-size: 13px; margin-bottom: 6px; color: var(--muted); }
+.pix-code { width: 100%; font-family: monospace; font-size: 12px; padding: 10px; border: 1px solid var(--linha); border-radius: 8px; resize: none; margin-bottom: 10px; word-break: break-all; }
+.pix-passos { text-align: left; margin: 20px 0; padding-left: 20px; line-height: 1.6; }
+.pix-page .btn-whats { margin-bottom: 10px; }

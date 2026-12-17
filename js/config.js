@@ -10,6 +10,11 @@ const LOJA = {
   parcelasSemJuros: 3,
   // Endereço do servidor de pagamento (Mercado Pago). Vazio = só finaliza pelo WhatsApp.
   pagamentoUrl: 'https://mira-pagamento.gustavohlxavier.workers.dev',
+  // Pix direto na conta da Duda, sem taxa. Com a chave preenchida, o botão "Pagar no Pix"
+  // mostra o QR Code e o copia e cola; sem chave, o Pix vai pelo Mercado Pago.
+  // chave: e-mail, celular no formato +5561999999999 ou chave aleatória
+  // nome: como aparece no banco (até 25 letras) · cidade: até 15 letras
+  pix: { chave: '', nome: '', cidade: '' },
   // Quantidade de cada produto quando o produto não diz `estoque`
   estoquePadrao: 3,
 };
