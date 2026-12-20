@@ -2,7 +2,7 @@
 // - Guarda a chave do Mercado Pago (segredo MP_ACCESS_TOKEN, nunca no código)
 // - Cria o pagamento com os preços do próprio site, não com o que vem do navegador
 // - Guarda os pedidos e o estoque no banco MIRA (KV)
-// - A cada minuto confere os pedidos pendentes; quando um é pago, baixa o estoque
+// - A cada 2 minutos confere os pedidos pendentes; quando um é pago, baixa o estoque
 //   e avisa a Duda no Telegram (segredo TELEGRAM_TOKEN)
 
 const SITE = 'https://mirabeautyimports.com.br';
@@ -139,7 +139,7 @@ async function confirmarPedido(env, ref, pagamento) {
   ].join('\n'));
 }
 
-// Confere todos os pedidos pendentes (roda a cada minuto)
+// Confere todos os pedidos pendentes (roda a cada 2 minutos: cada vez gasta 1 list do KV, limite grátis 1.000/dia)
 async function conferirPendentes(env) {
   await ligarTelegram(env);
   const { keys } = await env.MIRA.list({ prefix: 'pend:' });

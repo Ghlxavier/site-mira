@@ -7,6 +7,6 @@ compatibility_date = "2026-12-01"
 binding = "MIRA"
 id = "6f9f184808ca43019b01d3cd7051883e"
 
-# Confere os pagamentos pendentes a cada minuto
+# Confere os pagamentos pendentes a cada 2 minutos (720 list/dia; o KV grátis dá 1.000/dia, a cada minuto estourava)
 [triggers]
-crons = ["* * * * *"]
+crons = ["*/2 * * * *"]
