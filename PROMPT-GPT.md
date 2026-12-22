@@ -9,7 +9,7 @@ Você vai continuar a manutenção do site da Mira Beauty & Imports, a loja da m
 ## Como o site é feito
 HTML, CSS e JavaScript puros, sem framework e sem npm. Rotas com `#` (ex.: `#/produto/id`).
 - `js/produtos.js`: lista `PRODUTOS` (o único lugar para cadastrar produto) e `CATEGORIAS`
-- `js/config.js`: dados da loja (`LOJA`: WhatsApp, Instagram, parcelas, `estoquePadrao: 3`, texto de entrega) e `CUPONS` (MIRA5 = 5%)
+- `js/config.js`: dados da loja (`LOJA`: WhatsApp, Instagram, parcelas, `estoquePadrao: 3`, texto de entrega) e `CUPONS` (PRIMEIRACOMPRA5 = 5%, 10 usos)
 - `js/app.js`: telas, sacola, cupom, estoque, pedido pelo WhatsApp
 - `js/arte.js`: fotos (`imagens`) e desenho SVG para produto sem foto
 - `css/style.css`: visual (vinho `#450810`, rosé, fontes Playfair Display e Jost)
@@ -39,7 +39,7 @@ Regras:
 
 ## Como trabalhar
 1. Antes de mudar, leia o arquivo. Mude o mínimo necessário.
-2. Teste localmente: na pasta do projeto, rode `python -m http.server 5500` e abra http://localhost:5500. Confira a página inicial, a página do produto, a sacola (com o cupom MIRA5) e a versão de celular (375 px de largura). Não pode haver erro no console nem nada saindo da tela.
+2. Teste localmente: na pasta do projeto, rode `python -m http.server 5500` e abra http://localhost:5500. Confira a página inicial, a página do produto, a sacola (com o cupom PRIMEIRACOMPRA5) e a versão de celular (375 px de largura). Não pode haver erro no console nem nada saindo da tela.
 3. Rode `node --check js/produtos.js` (e nos outros .js que mexer).
 4. Commit em português, curto, dizendo o que mudou. Depois, `git push`.
 5. Espere 1 ou 2 minutos e confira no https://mirabeautyimports.com.br.
