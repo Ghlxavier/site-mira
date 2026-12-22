@@ -830,6 +830,28 @@ function carregarQr() {
   });
 }
 
+const blocoPix = codigo => `
+      <div class="pix-qr" id="pix-qr" aria-label="QR Code do Pix"></div>
+      <label class="pix-label" for="pix-code">Pix copia e cola</label>
+      <textarea id="pix-code" class="pix-code" readonly rows="3">${esc(codigo)}</textarea>
+      <button class="btn btn-big" id="pix-copiar">Copiar código Pix</button>`;
+
+function ligarPix(codigo) {
+  carregarQr().then(() => {
+    const qr = qrcode(0, 'M');
+    qr.addData(codigo);
+    qr.make();
+    const el = $('#pix-qr');
+    if (el) el.innerHTML = qr.createSvgTag({ cellSize: 5, margin: 2, scalable: true });
+  }).catch(() => { const el = $('#pix-qr'); if (el) el.hidden = true; });
+  $('#pix-copiar').addEventListener('click', async e => {
+    try { await navigator.clipboard.writeText(codigo); }
+    catch { $('#pix-code').select(); document.execCommand('copy'); }
+    e.target.textContent = 'Código copiado!';
+    setTimeout(() => { e.target.textContent = 'Copiar código Pix'; }, 2500);
+  });
+}
+
 function paginaPix() {
   let pedido = null;
   try { pedido = JSON.parse(localStorage.getItem('mira-pedido')); } catch {}
@@ -840,10 +862,7 @@ function paginaPix() {
       <h1 class="page-title">Pague com Pix</h1>
       <p class="pix-valor">${moeda(pedido.total)}</p>
       <p class="muted">Pedido <strong>${esc(pedido.ref)}</strong> · para ${esc(LOJA.pix.nome)}</p>
-      <div class="pix-qr" id="pix-qr" aria-label="QR Code do Pix"></div>
-      <label class="pix-label" for="pix-code">Pix copia e cola</label>
-      <textarea id="pix-code" class="pix-code" readonly rows="3">${esc(pedido.codigo)}</textarea>
-      <button class="btn btn-big" id="pix-copiar">Copiar código Pix</button>
+      ${blocoPix(pedido.codigo)}
       <ol class="pix-passos">
         <li>Abra o app do seu banco e escolha pagar com Pix (QR Code ou copia e cola).</li>
         <li>Confira o valor e o nome e conclua o pagamento.</li>
@@ -852,18 +871,7 @@ function paginaPix() {
       <a class="btn btn-big btn-whats" id="pix-whats" href="https://wa.me/${LOJA.whatsapp}?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">Já paguei, enviar comprovante</a>
       <p class="muted small">O pedido é confirmado assim que a Mira conferir o pagamento.</p>
     </div>`;
-  carregarQr().then(() => {
-    const qr = qrcode(0, 'M');
-    qr.addData(pedido.codigo);
-    qr.make();
-    $('#pix-qr').innerHTML = qr.createSvgTag({ cellSize: 5, margin: 2, scalable: true });
-  }).catch(() => { $('#pix-qr').hidden = true; });
-  $('#pix-copiar').addEventListener('click', async e => {
-    try { await navigator.clipboard.writeText(pedido.codigo); }
-    catch { $('#pix-code').select(); document.execCommand('copy'); }
-    e.target.textContent = 'Código copiado!';
-    setTimeout(() => { e.target.textContent = 'Copiar código Pix'; }, 2500);
-  });
+  ligarPix(pedido.codigo);
   $('#pix-whats').addEventListener('click', () => { sacola = []; salvarSacola(); });
 }
 
@@ -877,6 +885,7 @@ function paginaPedido() {
   if (situacao === 'aprovado' && pedido?.metodo === 'pix' && !pedido?.confirmado) situacao = 'conferindo';
 
   let partes = null; // situação de cada parte, no pedido dividido
+  let codigoPixParte = null, pixFalhou = false, pixNaTela = false;
   const desenhar = () => {
     const aprovado = situacao === 'aprovado';
     const meu = pedido?.ref === ref ? pedido : null;
@@ -904,7 +913,8 @@ function paginaPedido() {
     if (meu?.metodo === 'misto' && !aprovado) {
       if (faltaPix) {
         [titulo, texto] = ['Cartão aprovado! Falta só o Pix', `Passo 2 de 2: pague <strong>${moeda(meu.partes.pix)}</strong> no Pix para confirmar o pedido.`];
-        link = meu.urlPix; rotulo = `Pagar ${moeda(meu.partes.pix)} no Pix`; parte = 'pix';
+        if (pixFalhou) { link = meu.urlPix; rotulo = `Pagar ${moeda(meu.partes.pix)} no Pix`; parte = 'pix'; }
+        else { texto = 'Gerando o seu código Pix…'; link = null; }
       } else {
         titulo = partes?.cartao === 'recusado' ? 'O cartão não foi aprovado' : 'Seu pedido tem 2 pagamentos';
         texto = `${partes?.cartao === 'recusado' ? 'Você pode tentar de novo com outro cartão.<br>' : ''}<strong>1.</strong> ${moeda(meu.partes.cartao)} no cartão<br><strong>2.</strong> ${moeda(meu.partes.pix)} no Pix<br><br>Depois de pagar o cartão, <strong>toque em voltar no Mercado Pago</strong>: o Pix aparece aqui.`;
@@ -913,6 +923,25 @@ function paginaPedido() {
     }
     const principal = !!parte;
     if (!location.hash.startsWith('#/pedido')) return;
+    if (faltaPix && codigoPixParte) {
+      if (pixNaTela) return; // não redesenha por cima enquanto a cliente copia o código
+      pixNaTela = true;
+      app.innerHTML = `
+        <div class="container page pix-page">
+          <h1 class="page-title">Cartão aprovado! Falta só o Pix</h1>
+          <p class="pix-valor">${moeda(meu.partes.pix)}</p>
+          ${blocoPix(codigoPixParte)}
+          <ol class="pix-passos">
+            <li>Abra o app do seu banco e escolha pagar com Pix (QR Code ou copia e cola).</li>
+            <li>Confira o valor e conclua o pagamento.</li>
+            <li>Volte para esta página: ela confirma o pedido sozinha.</li>
+          </ol>
+          <a class="btn btn-outline" href="https://wa.me/${LOJA.whatsapp}?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">Tirar dúvida no WhatsApp</a>
+        </div>`;
+      ligarPix(codigoPixParte);
+      return;
+    }
+    pixNaTela = false;
     app.innerHTML = `
       <div class="container page"><div class="empty">
         <h3>${titulo}</h3>
@@ -943,6 +972,15 @@ function paginaPedido() {
       }
     } catch {}
     if (situacao === 'conferindo') situacao = 'pendente';
+    if (partes?.cartao === 'aprovado' && situacao !== 'aprovado' && !codigoPixParte && !pixFalhou) {
+      desenhar();
+      // Gera o Pix e mostra aqui mesmo; se falhar, sobra o link do Mercado Pago
+      try {
+        const r = await fetch(LOJA.pagamentoUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pixDoPedido: ref }) });
+        codigoPixParte = (await r.json()).codigo || null;
+      } catch {}
+      pixFalhou = !codigoPixParte;
+    }
     desenhar();
     clearTimeout(espera);
     // Segue conferindo mesmo recusado: a cliente pode tentar outro cartão na aba do Mercado Pago

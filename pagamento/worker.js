@@ -102,6 +102,9 @@ async function situacaoMP(env, ref, pedido) {
   if (!c || !x) return null;
   const cartao = resumirPagamentos(c, pedido?.partes?.cartao), pix = resumirPagamentos(x, pedido?.partes?.pix);
   const sts = [cartao.situacao, pix.situacao];
+  if (sts.includes('aprovado') && sts.some(t => t !== 'aprovado')) {
+    console.log('Dividido incompleto', ref, JSON.stringify([...c, ...x].map(p => [p.payment_type_id, p.status, p.status_detail, p.transaction_amount, p.date_created])));
+  }
   const pago = cartao.pago + pix.pago;
   return {
     situacao: sts.every(t => t === 'aprovado') ? 'aprovado' : pago > 0 ? 'parcial' : sts.includes('recusado') ? 'recusado' : 'pendente',
@@ -320,9 +323,53 @@ async function linksPartes(env, pedido) {
   return links;
 }
 
+// Pix da segunda parte do pedido dividido, gerado aqui e mostrado no próprio site
+// (a página do Mercado Pago deu erro para uma cliente que já tinha pago o cartão)
+async function gerarPixParte(env, ref, origem) {
+  const pedido = await env.MIRA.get(`pedido:${ref}`, 'json');
+  if (!pedido?.partes || pedido.status === 'pago') return resposta({ erro: 'Pedido inválido' }, 400, origem);
+  const s = await situacaoMP(env, ref, pedido);
+  if (!s) return resposta({ erro: 'Não foi possível consultar' }, 502, origem);
+  if (s.partes.cartao !== 'aprovado') return resposta({ erro: 'Pague primeiro a parte do cartão' }, 409, origem);
+  if (s.partes.pix === 'aprovado') return resposta({ erro: 'O Pix já foi pago' }, 409, origem);
+  if (pedido.pix && s.partes.pix !== 'recusado' && Date.now() - pedido.pix.criado < 23 * 60 * 60 * 1000) return resposta({ codigo: pedido.pix.codigo }, 200, origem);
+
+  const r = await fetch('https://api.mercadopago.com/v1/payments', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${env.MP_ACCESS_TOKEN}`,
+      'X-Idempotency-Key': `${ref}-PIX-${Math.floor(Date.now() / 60000)}`, // clicar duas vezes não gera dois Pix
+    },
+    body: JSON.stringify({
+      transaction_amount: pedido.partes.pix,
+      payment_method_id: 'pix',
+      external_reference: `${ref}-PIX`,
+      description: `Parte no Pix: ${pedido.itens.map(i => `${i.qtd}x ${i.marca} ${i.nome}`).join(' + ')}`.slice(0, 250),
+      payer: { email: `pedido-${ref.toLowerCase()}@mirabeautyimports.com.br` }, // o Mercado Pago exige um e-mail; não pedimos o da cliente
+    }),
+  });
+  const d = await r.json().catch(() => ({}));
+  const codigo = d.point_of_interaction?.transaction_data?.qr_code;
+  if (!r.ok || !codigo) {
+    console.log('Não gerou o Pix', ref, r.status, JSON.stringify([d.message, d.error, d.cause, d.status_detail]));
+    return resposta({ erro: 'Não foi possível gerar o Pix' }, 502, origem);
+  }
+  await env.MIRA.put(`pedido:${ref}`, JSON.stringify({ ...pedido, pix: { id: d.id, codigo, criado: Date.now() } }));
+  // Fecha o link antigo do Pix, para ninguém pagar duas vezes
+  const antiga = pedido.links?.pix?.match(/order_id=(\w+)/)?.[1];
+  if (antiga) await cancelarOrdem(env, antiga);
+  return resposta({ codigo }, 200, origem);
+}
+
 async function criarPedido(req, env, origem) {
   let corpo;
   try { corpo = await req.json(); } catch { return resposta({ erro: 'Pedido inválido' }, 400, origem); }
+  if (corpo.pixDoPedido) {
+    const ref = String(corpo.pixDoPedido);
+    if (!/^MIRA-[A-Z0-9-]{5,40}-2X$/.test(ref)) return resposta({ erro: 'Pedido inválido' }, 400, origem);
+    return gerarPixParte(env, ref, origem);
+  }
   const metodo = ['cartao', 'misto'].includes(corpo.metodo) ? corpo.metodo : 'pix';
   const lista = Array.isArray(corpo.itens) ? corpo.itens.slice(0, 50) : [];
   if (!lista.length) return resposta({ erro: 'Sacola vazia' }, 400, origem);
