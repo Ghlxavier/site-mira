@@ -3,12 +3,14 @@
 // - Cria o pagamento com os preços do próprio site, não com o que vem do navegador
 // - Guarda os pedidos e o estoque no banco MIRA (KV)
 // - A cada 2 minutos confere os pedidos pendentes; quando um é pago, baixa o estoque
-//   e avisa a Duda no Telegram (segredo TELEGRAM_TOKEN)
+//   e avisa a Duda no Telegram (segredo TELEGRAM_TOKEN; sem o segredo, não avisa)
+// - Conta os usos dos cupons com `limite` no banco DB (D1), que não deixa passar do limite
 
 const SITE = 'https://mirabeautyimports.com.br';
 const ORIGENS = [SITE, 'https://www.mirabeautyimports.com.br', 'http://localhost:5501'];
 const PARCELAS = 3;
 const UM_DIA = 26 * 60 * 60 * 1000;
+const RESERVA_CUPOM = 2 * 60 * 60 * 1000; // pedido com cupom limitado não pago em 2 h devolve a vaga
 
 function cors(origem) {
   return {
@@ -52,8 +54,8 @@ async function catalogo() {
     };
   }
   const cupons = {};
-  for (const m of conf.matchAll(/codigo: '([^']+)', desconto: (\d+), ativo: (true|false)/g)) {
-    if (m[3] === 'true') cupons[m[1].toUpperCase()] = Number(m[2]);
+  for (const m of conf.matchAll(/codigo: '([^']+)', desconto: (\d+), ativo: (true|false)(?:, limite: (\d+))?/g)) {
+    if (m[3] === 'true') cupons[m[1].toUpperCase()] = { desconto: Number(m[2]), limite: m[4] ? Number(m[4]) : null };
   }
   return { produtos, cupons };
 }
@@ -74,8 +76,57 @@ async function situacaoMP(env, ref) {
   const pags = d.results || [];
   const st = pags.map(p => p.status);
   if (st.includes('approved')) return { situacao: 'aprovado', pagamento: pags.find(p => p.status === 'approved') };
-  if (!st.length || st.some(x => ['pending', 'in_process', 'authorized'].includes(x))) return { situacao: 'pendente' };
+  const andamento = st.some(x => ['pending', 'in_process', 'authorized'].includes(x));
+  if (!st.length || andamento) return { situacao: 'pendente', andamento };
   return { situacao: 'recusado' };
+}
+
+// ---------- Cupons com limite de usos ----------
+// Cada pedido com o cupom ocupa uma vaga ao ser criado; paga, a vaga fica usada de vez.
+async function vagasUsadas(env, codigo) {
+  return (await env.DB.prepare('SELECT COUNT(*) AS n FROM cupom_usos WHERE cupom = ?').bind(codigo).first()).n;
+}
+
+// Conta e grava num comando só: dois pedidos ao mesmo tempo não pegam a mesma vaga
+async function reservarCupom(env, codigo, limite, ref, whatsapp) {
+  const r = await env.DB.prepare(`INSERT INTO cupom_usos (ref, cupom, whatsapp, criado)
+    SELECT ?1, ?2, ?3, ?4 WHERE (SELECT COUNT(*) FROM cupom_usos WHERE cupom = ?2) < ?5`)
+    .bind(ref, codigo, whatsapp, Date.now(), limite).run();
+  return r.meta.changes === 1;
+}
+
+const soltarCupom = (env, ref) => env.DB.prepare("DELETE FROM cupom_usos WHERE ref = ? AND status = 'reservado'").bind(ref).run();
+const cupomPago = (env, ref) => env.DB.prepare("UPDATE cupom_usos SET status = 'pago' WHERE ref = ?").bind(ref).run();
+
+async function cancelarOrdem(env, id) {
+  const r = await fetch(`https://api.mercadopago.com/v1/orders/${encodeURIComponent(id)}/cancel`, {
+    method: 'POST',
+    headers: { 'Authorization': `Bearer ${env.MP_ACCESS_TOKEN}`, 'Content-Type': 'application/json', 'X-Idempotency-Key': crypto.randomUUID() },
+  });
+  if (r.ok) return true;
+  const txt = await r.text();
+  if (txt.includes('order_already_canceled')) return true;
+  console.log('Não cancelou a ordem', id, r.status, txt.slice(0, 300));
+  return false;
+}
+
+// Devolve a vaga só depois de cancelar o pedido no Mercado Pago (senão ainda poderia ser pago)
+async function devolverVaga(env, uso) {
+  if (uso.ordem) {
+    const s = await situacaoMP(env, uso.ref);
+    if (!s) return;
+    if (s.situacao === 'aprovado') { await cupomPago(env, uso.ref); return; }
+    const vencida = Date.now() - uso.criado > UM_DIA && !s.andamento;
+    if (!await cancelarOrdem(env, uso.ordem) && !vencida) return;
+  }
+  await soltarCupom(env, uso.ref);
+  await env.MIRA.delete(`pend:${uso.ref}`);
+}
+
+async function limparReservas(env) {
+  const { results } = await env.DB.prepare("SELECT * FROM cupom_usos WHERE status = 'reservado' AND criado < ? LIMIT 10")
+    .bind(Date.now() - RESERVA_CUPOM).all();
+  for (const uso of results) await devolverVaga(env, uso);
 }
 
 async function telegram(env, texto) {
@@ -104,6 +155,7 @@ async function ligarTelegram(env) {
 async function confirmarPedido(env, ref, pagamento) {
   const pedido = await env.MIRA.get(`pedido:${ref}`, 'json');
   if (!pedido || pedido.status === 'pago') return;
+  if (pedido.cupom) await cupomPago(env, ref);
   // O estoque guarda os pedidos já baixados, para nunca baixar o mesmo pedido duas vezes
   const banco = await lerEstoque(env);
   banco._feitos = banco._feitos || [];
@@ -150,6 +202,7 @@ async function conferirPendentes(env) {
     if (s?.situacao === 'aprovado') await confirmarPedido(env, ref, s.pagamento);
     else if (Date.now() - criado > UM_DIA) await env.MIRA.delete(k.name);
   }
+  await limparReservas(env);
 }
 
 async function criarPedido(req, env, origem) {
@@ -165,7 +218,11 @@ async function criarPedido(req, env, origem) {
   if (whatsapp.length < 12 || whatsapp.length > 13) return resposta({ erro: 'Confira seu WhatsApp com DDD' }, 400, origem);
 
   const [{ produtos, cupons }, banco] = await Promise.all([catalogo(), lerEstoque(env)]);
-  const desconto = cupons[String(corpo.cupom || '').toUpperCase()] || 0;
+  const codigo = String(corpo.cupom || '').trim().toUpperCase();
+  const cupom = codigo ? cupons[codigo] : null;
+  // Nunca cobra o preço cheio calado de quem achava que tinha desconto
+  if (codigo && !cupom) return resposta({ erro: `O cupom ${codigo} não vale mais`, cupomEncerrado: true }, 409, origem);
+  const desconto = cupom?.desconto || 0;
 
   const itens = [], guardar = [];
   for (const { id, qtd } of lista) {
@@ -183,6 +240,16 @@ async function criarPedido(req, env, origem) {
   const total = itens.reduce((s, i) => s + Number(i.unit_price) * i.quantity, 0);
 
   const ref = `MIRA-${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 6)}`.toUpperCase();
+
+  if (cupom?.limite != null) {
+    // A mesma pessoa tentando de novo (ex.: trocou Pix por cartão) não gasta outra vaga
+    const { results } = await env.DB.prepare("SELECT * FROM cupom_usos WHERE cupom = ? AND whatsapp = ? AND status = 'reservado' LIMIT 5").bind(codigo, whatsapp).all();
+    for (const uso of results) await devolverVaga(env, uso);
+    if (!await reservarCupom(env, codigo, cupom.limite, ref, whatsapp)) {
+      return resposta({ erro: `O cupom ${codigo} já foi todo usado`, cupomEncerrado: true }, 409, origem);
+    }
+  }
+
   const ordem = {
     type: 'online',
     processing_mode: 'manual',
@@ -218,13 +285,16 @@ async function criarPedido(req, env, origem) {
   const dados = await r.json().catch(() => ({}));
   if (!r.ok || !dados.checkout_url) {
     console.log('Mercado Pago recusou', r.status, JSON.stringify(dados));
+    if (cupom?.limite != null) await soltarCupom(env, ref);
     return resposta({ erro: 'Não foi possível abrir o pagamento', detalhe: dados.errors || dados.message || r.status }, 502, origem);
   }
+
+  if (cupom?.limite != null) await env.DB.prepare('UPDATE cupom_usos SET ordem = ? WHERE ref = ?').bind(dados.id, ref).run();
 
   const criado = Date.now();
   await env.MIRA.put(`pedido:${ref}`, JSON.stringify({
     ref, status: 'pendente', criado: new Date(criado).toISOString(), metodo, nome, whatsapp,
-    itens: guardar, total: Number(reais(total)), cupom: desconto ? String(corpo.cupom).toUpperCase() : null,
+    itens: guardar, total: Number(reais(total)), cupom: cupom ? codigo : null,
   }), { expirationTtl: 60 * 60 * 24 * 400 });
   await env.MIRA.put(`pend:${ref}`, '1', { metadata: { criado }, expirationTtl: 60 * 60 * 48 });
 
@@ -240,6 +310,13 @@ export default {
     if (req.method === 'GET') {
       // Estoque real de cada produto: GET ?estoque
       if (q.has('estoque')) { const { _feitos, ...estoque } = await lerEstoque(env); return resposta(estoque, 200, origem); }
+
+      // Cupom ainda vale? GET ?cupom=CODIGO
+      if (q.has('cupom')) {
+        const codigo = q.get('cupom').trim().toUpperCase();
+        const c = (await catalogo()).cupons[codigo];
+        return resposta({ valido: !!c && (c.limite == null || await vagasUsadas(env, codigo) < c.limite) }, 200, origem);
+      }
 
       // Situação de um pedido: GET ?ref=MIRA-...
       const ref = q.get('ref') || '';

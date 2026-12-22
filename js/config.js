@@ -22,7 +22,10 @@ const LOJA = {
 // Cupons de desconto. O cliente digita o código na sacola e o desconto
 // aparece no pedido do WhatsApp.
 // - desconto: porcentagem (5 = 5% de desconto)
-// - ativo: false desliga o cupom (ex.: quando as 10 primeiras pessoas já usaram)
+// - ativo: false desliga o cupom
+// - limite (opcional): quantos pedidos podem usar; o servidor de pagamento conta sozinho
+// Mantenha a ordem codigo, desconto, ativo, limite: o servidor lê estas linhas
 const CUPONS = [
   { codigo: 'MIRA5', desconto: 5, ativo: true },
+  { codigo: 'PRIMEIRACOMPRA5', desconto: 5, ativo: true, limite: 10 },
 ];

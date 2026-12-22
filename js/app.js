@@ -583,9 +583,14 @@ function adicionarSacola(id, qtd = 1, cor = null) {
   abrir('cart-drawer');
 }
 
-function aplicarCupom(codigo) {
+async function aplicarCupom(codigo) {
   const c = cupomPorCodigo(codigo);
   if (!c) { toast('Cupom inválido ou encerrado'); return; }
+  if (c.limite && LOJA.pagamentoUrl) {
+    // Se a consulta falhar, segue: o servidor confere de novo na hora de pagar
+    const d = await fetch(`${LOJA.pagamentoUrl}?cupom=${encodeURIComponent(c.codigo)}`).then(r => r.json()).catch(() => ({}));
+    if (d.valido === false) { toast('Este cupom já foi todo usado'); return; }
+  }
   cupomCodigo = c.codigo;
   salvarStorage('mira-cupom', cupomCodigo);
   renderSacola();
@@ -713,6 +718,7 @@ async function pagar(metodo, botao) {
       body: JSON.stringify({ metodo, nome, whatsapp: fone, cupom: cupom?.codigo, itens: itens.map(i => ({ id: i.p.id, qtd: i.qtd })) }),
     });
     const d = await r.json().catch(() => ({}));
+    if (d.cupomEncerrado) removerCupom();
     if (!r.ok || !d.url) throw new Error(d.erro || '');
     salvarStorage('mira-pedido', {
       id: d.id, ref: d.ref, metodo, total: Number(d.total), url: d.url,

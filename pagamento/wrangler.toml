@@ -10,3 +10,9 @@ id = "6f9f184808ca43019b01d3cd7051883e"
 # Confere os pagamentos pendentes a cada 2 minutos (720 list/dia; o KV grátis dá 1.000/dia, a cada minuto estourava)
 [triggers]
 crons = ["*/2 * * * *"]
+
+# Contagem dos cupons com limite (tabela em schema.sql)
+[[d1_databases]]
+binding = "DB"
+database_name = "mira"
+database_id = "fcafcf17-d15f-47f9-856e-0c030998d8fe"
