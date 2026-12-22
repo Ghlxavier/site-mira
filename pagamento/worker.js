@@ -131,6 +131,17 @@ const soltarCupom = (env, ref) => env.DB.prepare("DELETE FROM cupom_usos WHERE r
 const cupomPago = (env, ref) => env.DB.prepare("UPDATE cupom_usos SET status = 'pago' WHERE ref = ?").bind(ref).run();
 
 async function cancelarOrdem(env, id) {
+  // Pix gerado no site é um pagamento, não uma ordem (guardado como "pix:ID")
+  if (id.startsWith('pix:')) {
+    const r = await fetch(`https://api.mercadopago.com/v1/payments/${encodeURIComponent(id.slice(4))}`, {
+      method: 'PUT',
+      headers: { 'Authorization': `Bearer ${env.MP_ACCESS_TOKEN}`, 'Content-Type': 'application/json', 'X-Idempotency-Key': crypto.randomUUID() },
+      body: JSON.stringify({ status: 'cancelled' }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) console.log('Não cancelou o Pix', id, r.status, d.message);
+    return r.ok && d.status === 'cancelled';
+  }
   const r = await fetch(`https://api.mercadopago.com/v1/orders/${encodeURIComponent(id)}/cancel`, {
     method: 'POST',
     headers: { 'Authorization': `Bearer ${env.MP_ACCESS_TOKEN}`, 'Content-Type': 'application/json', 'X-Idempotency-Key': crypto.randomUUID() },
@@ -212,7 +223,7 @@ async function avisarParcial(env, ref, pedido, pago) {
     `Pagou <b>${moeda(pago)}</b> de ${moeda(pedido.total)}. <b>Não entregue ainda:</b> chame a cliente para pagar o resto ou devolva pelo app do Mercado Pago.`,
     ...(pedido.partes ? ['', 'Link para a cliente terminar de pagar (pode encaminhar):', html(`${SITE}/?pagamento=pendente&ref=${ref}#/pedido`)] : []),
   ].join('\n'));
-  if (foi) await env.MIRA.put(`pedido:${ref}`, JSON.stringify({ ...pedido, avisoParcial: true }));
+  if (foi) await env.MIRA.put(`aviso:${ref}`, '1', { expirationTtl: 60 * 60 * 72 });
 }
 
 // Pedido pago: marca, baixa o estoque e avisa (uma vez só)
@@ -262,8 +273,8 @@ async function conferirPendentes(env) {
     const pedido = await env.MIRA.get(`pedido:${ref}`, 'json');
     const s = await situacaoMP(env, ref, pedido);
     if (s?.situacao === 'aprovado') await confirmarPedido(env, ref, s.liquido);
-    else if (s?.situacao === 'parcial' && pedido && !pedido.avisoParcial) {
-      if (Date.now() - criado > ESPERA_PARCIAL) await avisarParcial(env, ref, pedido, s.pago);
+    else if (s?.situacao === 'parcial' && pedido) {
+      if (Date.now() - criado > ESPERA_PARCIAL && !await env.MIRA.get(`aviso:${ref}`)) await avisarParcial(env, ref, pedido, s.pago);
     } else if (Date.now() - criado > UM_DIA) await env.MIRA.delete(k.name);
   }
   await limparReservas(env);
@@ -338,34 +349,41 @@ async function gerarPixParte(env, ref, origem) {
   return codigo ? resposta({ codigo }, 200, origem) : resposta({ erro: 'Não foi possível gerar o Pix' }, 502, origem);
 }
 
-async function criarPix(env, pedido) {
-  const ref = pedido.ref;
+// Cria a cobrança no Pix e devolve o copia e cola
+async function cobrarPix(env, { ref, valor, itens, prefixo = '', repetir }) {
   const r = await fetch('https://api.mercadopago.com/v1/payments', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       'Authorization': `Bearer ${env.MP_ACCESS_TOKEN}`,
-      'X-Idempotency-Key': `${ref}-PIX-${Math.floor(Date.now() / 60000)}`, // clicar duas vezes não gera dois Pix
+      'X-Idempotency-Key': repetir,
     },
     body: JSON.stringify({
-      transaction_amount: pedido.partes.pix,
+      transaction_amount: valor,
       payment_method_id: 'pix',
-      external_reference: `${ref}-PIX`,
-      description: `Parte no Pix: ${pedido.itens.map(i => `${i.qtd}x ${i.marca} ${i.nome}`).join(' + ')}`.slice(0, 250),
+      external_reference: ref,
+      description: `${prefixo}${itens.map(i => `${i.qtd}x ${i.marca} ${i.nome}`).join(' + ')}`.slice(0, 250),
       payer: { email: `pedido-${ref.toLowerCase()}@mirabeautyimports.com.br` }, // o Mercado Pago exige um e-mail; não pedimos o da cliente
     }),
   });
   const d = await r.json().catch(() => ({}));
   const codigo = d.point_of_interaction?.transaction_data?.qr_code;
-  if (!r.ok || !codigo) {
-    console.log('Não gerou o Pix', ref, r.status, JSON.stringify([d.message, d.error, d.cause, d.status_detail]));
-    return null;
-  }
-  await env.MIRA.put(`pedido:${ref}`, JSON.stringify({ ...pedido, pix: { id: d.id, codigo, criado: Date.now() } }));
+  if (r.ok && codigo) return { id: d.id, codigo, criado: Date.now() };
+  console.log('Não gerou o Pix', ref, r.status, JSON.stringify([d.message, d.error, d.cause, d.status_detail]));
+  return null;
+}
+
+async function criarPix(env, pedido) {
+  const pix = await cobrarPix(env, {
+    ref: `${pedido.ref}-PIX`, valor: pedido.partes.pix, itens: pedido.itens, prefixo: 'Parte no Pix: ',
+    repetir: `${pedido.ref}-PIX-${Math.floor(Date.now() / 60000)}`, // clicar duas vezes não gera dois Pix
+  });
+  if (!pix) return null;
+  await env.MIRA.put(`pedido:${pedido.ref}`, JSON.stringify({ ...pedido, pix }));
   // Fecha o link antigo do Pix, para ninguém pagar duas vezes
   const antiga = pedido.links?.pix?.match(/order_id=(\w+)/)?.[1];
   if (antiga) await cancelarOrdem(env, antiga);
-  return codigo;
+  return pix.codigo;
 }
 
 // Cartão da primeira parte, digitado no formulário do Mercado Pago dentro do site.
@@ -496,6 +514,7 @@ async function criarPedido(req, env, origem) {
   }
 
   const ordens = [];
+  let pixSite = null;
   if (partes) {
     const nomes = guardar.map(i => `${i.qtd}x ${i.marca} ${i.nome}`).join(' + ');
     for (const m of ['cartao', 'pix']) {
@@ -505,7 +524,11 @@ async function criarPedido(req, env, origem) {
       }));
       if (ordens.at(-1).erro) break;
     }
-  } else ordens.push(await criarOrdem(env, { ref, volta: ref, metodo, itens, total }));
+  } else {
+    // Pix aparece no próprio site; se não gerar, cai na página do Mercado Pago
+    if (metodo === 'pix' && corpo.pixNoSite) pixSite = await cobrarPix(env, { ref, valor: Number(reais(total)), itens: guardar, repetir: ref });
+    ordens.push(pixSite ? { id: `pix:${pixSite.id}`, url: null } : await criarOrdem(env, { ref, volta: ref, metodo, itens, total }));
+  }
 
   const falha = ordens.find(o => o.erro);
   if (falha) {
@@ -518,12 +541,12 @@ async function criarPedido(req, env, origem) {
   const criado = Date.now();
   await env.MIRA.put(`pedido:${ref}`, JSON.stringify({
     ref, status: 'pendente', criado: new Date(criado).toISOString(), metodo, nome, whatsapp,
-    itens: guardar, total: Number(reais(total)), ...(partes && { partes, links: { cartao: ordens[0].url, pix: ordens[1].url } }), cupom: cupom ? codigo : null,
+    itens: guardar, total: Number(reais(total)), ...(pixSite && { pix: pixSite }), ...(partes && { partes, links: { cartao: ordens[0].url, pix: ordens[1].url } }), cupom: cupom ? codigo : null,
   }), { expirationTtl: 60 * 60 * 24 * 400 });
   await env.MIRA.put(`pend:${ref}`, '1', { metadata: { criado }, expirationTtl: 60 * 60 * 48 });
 
   return resposta({
-    url: ordens[0].url, id: ordens[0].id, ref, total: reais(total),
+    url: ordens[0].url, id: ordens[0].id, ref, total: reais(total), ...(pixSite && { codigo: pixSite.codigo }),
     ...(partes && { partes, urlPix: ordens[1].url }), // dividido: primeiro o cartão (pode ser recusado), depois o Pix
   }, 200, origem);
 }
@@ -552,7 +575,7 @@ export default {
       const s = await situacaoMP(env, ref, pedido);
       if (!s) return resposta({ erro: 'Não foi possível consultar' }, 502, origem);
       // Dividido: manda também os valores e os links, para o pedido continuar em qualquer aparelho
-      const extra = s.partes && pedido?.partes ? { partes: s.partes, valores: pedido.partes, total: pedido.total, links: await linksPartes(env, pedido) } : {};
+      const extra = s.partes && pedido?.partes ? { partes: s.partes, valores: pedido.partes, total: pedido.total, links: await linksPartes(env, pedido) } : pedido?.metodo === 'pix' && pedido.pix && s.situacao === 'pendente' ? { codigo: pedido.pix.codigo, total: pedido.total } : {};
       return resposta({ situacao: s.situacao, ref, ...extra }, 200, origem);
     }
     if (req.method === 'POST') return criarPedido(req, env, origem);

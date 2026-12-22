@@ -742,6 +742,17 @@ document.addEventListener('input', e => {
 
 let abaMP = null; // aba do Mercado Pago aberta por esta página: { ref, janela }
 
+const linkPedido = ref => `${location.pathname}?pagamento=pendente&ref=${encodeURIComponent(ref)}#/pedido`;
+
+// Pedido dividido deste aparelho com o cartão pago e o Pix faltando
+async function pedidoFaltandoPix() {
+  let pedido = null;
+  try { pedido = JSON.parse(localStorage.getItem('mira-pedido')); } catch {}
+  if (pedido?.metodo !== 'misto' || pedido.confirmado || !(Date.now() - pedido.criado < 24 * 60 * 60 * 1000)) return null;
+  const d = await fetch(`${LOJA.pagamentoUrl}?ref=${encodeURIComponent(pedido.ref)}`).then(r => r.json()).catch(() => ({}));
+  return d.situacao === 'parcial' ? pedido : null;
+}
+
 async function pagar(metodo, botao) {
   const { itens, cupom } = resumoSacola();
   if (!itens.length) return;
@@ -753,24 +764,27 @@ async function pagar(metodo, botao) {
   const partes = metodo === 'misto' ? partesDivididas() : null;
   if (metodo === 'misto' && !partes) return;
   $$('[data-pagar]').forEach(b => { b.disabled = true; });
+  // Já tem um pedido com o cartão pago esperando o Pix: termina aquele, não cobra o cartão de novo
+  const aberto = await pedidoFaltandoPix();
+  if (aberto) { fecharTudo(); renderSacola(); location.href = linkPedido(aberto.ref); return; }
   botao.textContent = 'Abrindo o pagamento…';
   // A aba precisa ser aberta já no clique (senão o celular bloqueia); o endereço vem depois
   // (pedido dividido não abre nada agora: vai para a página com os dois passos)
-  const janela = metodo === 'misto' ? null : window.open('', '_blank');
+  const janela = metodo === 'cartao' ? window.open('', '_blank') : null;
   try {
     const r = await fetch(LOJA.pagamentoUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ metodo, nome, whatsapp: fone, cupom: cupom?.codigo, valorPix: partes?.pix, itens: itens.map(i => ({ id: i.p.id, qtd: i.qtd })) }),
+      body: JSON.stringify({ metodo, nome, whatsapp: fone, cupom: cupom?.codigo, valorPix: partes?.pix, pixNoSite: true, itens: itens.map(i => ({ id: i.p.id, qtd: i.qtd })) }),
     });
     const d = await r.json().catch(() => ({}));
     if (d.cupomEncerrado) removerCupom();
-    if (!r.ok || !d.url) throw new Error(d.erro || '');
+    if (!r.ok || !(d.url || d.codigo)) throw new Error(d.erro || '');
     salvarStorage('mira-pedido', {
-      id: d.id, ref: d.ref, metodo, total: Number(d.total), url: d.url, urlPix: d.urlPix, partes: d.partes, criado: Date.now(),
+      id: d.id, ref: d.ref, metodo, total: Number(d.total), url: d.url, urlPix: d.urlPix, partes: d.partes, codigo: d.codigo, criado: Date.now(),
       linhas: itens.map(i => `• ${i.qtd}x ${i.p.marca} — ${i.p.nome}`),
     });
-    if (metodo === 'misto') {
+    if (metodo === 'misto' || d.codigo) {
       dividir = null;
       fecharTudo();
       history.pushState(null, '', `${location.pathname}?pagamento=pendente&ref=${encodeURIComponent(d.ref)}#/pedido`);
@@ -1007,14 +1021,15 @@ function paginaPedido() {
     }
     const principal = !!parte;
     if (!location.hash.startsWith('#/pedido')) return;
-    if (faltaPix && codigoPixParte) {
+    const codigoNaTela = faltaPix ? codigoPixParte : meu?.metodo === 'pix' && situacao === 'pendente' ? meu.codigo : null;
+    if (codigoNaTela) {
       if (pixNaTela) return; // não redesenha por cima enquanto a cliente copia o código
       pixNaTela = true;
       app.innerHTML = `
         <div class="container page pix-page">
-          <h1 class="page-title">Cartão aprovado! Falta só o Pix</h1>
-          <p class="pix-valor">${moeda(meu.partes.pix)}</p>
-          ${blocoPix(codigoPixParte)}
+          <h1 class="page-title">${faltaPix ? 'Cartão aprovado! Falta só o Pix' : 'Pague com Pix'}</h1>
+          <p class="pix-valor">${moeda(faltaPix ? meu.partes.pix : meu.total)}</p>
+          ${blocoPix(codigoNaTela)}
           <ol class="pix-passos">
             <li>Abra o app do seu banco e escolha pagar com Pix (QR Code ou copia e cola).</li>
             <li>Confira o valor e conclua o pagamento.</li>
@@ -1022,7 +1037,7 @@ function paginaPedido() {
           </ol>
           <a class="btn btn-outline" href="https://wa.me/${LOJA.whatsapp}?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">Tirar dúvida no WhatsApp</a>
         </div>`;
-      ligarPix(codigoPixParte);
+      ligarPix(codigoNaTela);
       return;
     }
     pixNaTela = false;
@@ -1070,6 +1085,7 @@ function paginaPedido() {
         situacao = d.situacao; partes = d.partes || null;
         // Link aberto em outro aparelho: os valores e os links vêm do servidor
         if (d.valores && d.links && pedido?.ref !== ref) pedido = { ref, metodo: 'misto', partes: d.valores, total: d.total, url: d.links.cartao, urlPix: d.links.pix, linhas: [] };
+        if (d.codigo && pedido?.ref !== ref) pedido = { ref, metodo: 'pix', codigo: d.codigo, total: d.total, linhas: [] };
       }
     } catch {}
     // O cartão acabou de passar aqui: a busca do Mercado Pago demora uns segundos para mostrar
@@ -1232,12 +1248,10 @@ window.addEventListener('hashchange', rotear);
 
 // Pagou o cartão e saiu sem fazer o Pix: em qualquer página, mostra como terminar
 (async () => {
-  let pedido = null;
-  try { pedido = JSON.parse(localStorage.getItem('mira-pedido')); } catch {}
-  if (pedido?.metodo !== 'misto' || pedido.confirmado || !(Date.now() - pedido.criado < 24 * 60 * 60 * 1000) || location.hash.startsWith('#/pedido')) return;
-  const d = await fetch(`${LOJA.pagamentoUrl}?ref=${encodeURIComponent(pedido.ref)}`).then(r => r.json()).catch(() => ({}));
-  if (d.situacao !== 'parcial') return;
-  document.body.insertAdjacentHTML('beforeend', `<a class="falta-pix" href="${location.pathname}?pagamento=pendente&ref=${encodeURIComponent(pedido.ref)}#/pedido">Falta o Pix de ${moeda(pedido.partes.pix)} do seu pedido. <strong>Terminar de pagar</strong></a>`);
+  if (location.hash.startsWith('#/pedido')) return;
+  const pedido = await pedidoFaltandoPix();
+  if (!pedido) return;
+  document.body.insertAdjacentHTML('beforeend', `<a class="falta-pix" href="${linkPedido(pedido.ref)}">Falta o Pix de ${moeda(pedido.partes.pix)} do seu pedido. <strong>Terminar de pagar</strong></a>`);
 })();
 
 // Estoque real (baixa sozinho quando um pedido é pago)
