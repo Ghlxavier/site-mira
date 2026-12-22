@@ -10,7 +10,7 @@ const SITE = 'https://mirabeautyimports.com.br';
 const ORIGENS = [SITE, 'https://www.mirabeautyimports.com.br', 'http://localhost:5501'];
 const PARCELAS = 3;
 const UM_DIA = 26 * 60 * 60 * 1000;
-const ESPERA_PARCIAL = 30 * 60 * 1000; // pagou só uma parte há mais de 30 min: avisa a Duda
+const ESPERA_PARCIAL = 10 * 60 * 1000; // pedido de mais de 10 min com só uma parte paga: avisa a Duda
 const PARTE_MINIMA = 5; // menor valor de cada parte no pedido dividido
 const RESERVA_CUPOM = 2 * 60 * 60 * 1000; // pedido com cupom limitado não pago em 2 h devolve a vaga
 
@@ -207,6 +207,7 @@ async function avisarParcial(env, ref, pedido, pago) {
     ...linhasItens(pedido),
     '',
     `Pagou <b>${moeda(pago)}</b> de ${moeda(pedido.total)}. <b>Não entregue ainda:</b> chame a cliente para pagar o resto ou devolva pelo app do Mercado Pago.`,
+    ...(pedido.partes ? ['', 'Link para a cliente terminar de pagar (pode encaminhar):', html(`${SITE}/?pagamento=pendente&ref=${ref}#/pedido`)] : []),
   ].join('\n'));
   if (foi) await env.MIRA.put(`pedido:${ref}`, JSON.stringify({ ...pedido, avisoParcial: true }));
 }
@@ -300,6 +301,25 @@ async function criarOrdem(env, { ref, volta, metodo, itens, total }) {
   return { erro: dados.errors || dados.message || r.status };
 }
 
+// Links de pagamento de cada parte do pedido dividido
+async function linksPartes(env, pedido) {
+  if (pedido.links) return pedido.links;
+  // Pedido criado antes de os links serem guardados: pega no Mercado Pago pela ordem
+  const uso = await env.DB.prepare('SELECT ordem FROM cupom_usos WHERE ref = ?').bind(pedido.ref).first();
+  const ids = uso?.ordem?.split(',') || [];
+  if (ids.length !== 2) return null;
+  const [cartao, pix] = await Promise.all(ids.map(async id => {
+    const r = await fetch(`https://api.mercadopago.com/v1/orders/${encodeURIComponent(id)}`, { headers: { 'Authorization': `Bearer ${env.MP_ACCESS_TOKEN}` } });
+    const d = await r.json().catch(() => ({}));
+    console.log('ordem', id, r.status, d.status, d.status_detail, JSON.stringify(d.config?.online), Object.keys(d).join());
+    return d.checkout_url || null;
+  }));
+  if (!pix) return null;
+  const links = { cartao, pix };
+  await env.MIRA.put(`pedido:${pedido.ref}`, JSON.stringify({ ...pedido, links }));
+  return links;
+}
+
 async function criarPedido(req, env, origem) {
   let corpo;
   try { corpo = await req.json(); } catch { return resposta({ erro: 'Pedido inválido' }, 400, origem); }
@@ -383,7 +403,7 @@ async function criarPedido(req, env, origem) {
   const criado = Date.now();
   await env.MIRA.put(`pedido:${ref}`, JSON.stringify({
     ref, status: 'pendente', criado: new Date(criado).toISOString(), metodo, nome, whatsapp,
-    itens: guardar, total: Number(reais(total)), ...(partes && { partes }), cupom: cupom ? codigo : null,
+    itens: guardar, total: Number(reais(total)), ...(partes && { partes, links: { cartao: ordens[0].url, pix: ordens[1].url } }), cupom: cupom ? codigo : null,
   }), { expirationTtl: 60 * 60 * 24 * 400 });
   await env.MIRA.put(`pend:${ref}`, '1', { metadata: { criado }, expirationTtl: 60 * 60 * 48 });
 
@@ -413,9 +433,12 @@ export default {
       // Situação de um pedido: GET ?ref=MIRA-...
       const ref = q.get('ref') || '';
       if (!/^MIRA-[A-Z0-9-]{5,40}$/.test(ref)) return resposta({ erro: 'Pedido inválido' }, 400, origem);
-      const s = await situacaoMP(env, ref, await env.MIRA.get(`pedido:${ref}`, 'json'));
+      const pedido = await env.MIRA.get(`pedido:${ref}`, 'json');
+      const s = await situacaoMP(env, ref, pedido);
       if (!s) return resposta({ erro: 'Não foi possível consultar' }, 502, origem);
-      return resposta({ situacao: s.situacao, ref, ...(s.partes && { partes: s.partes }) }, 200, origem);
+      // Dividido: manda também os valores e os links, para o pedido continuar em qualquer aparelho
+      const extra = s.partes && pedido?.partes ? { partes: s.partes, valores: pedido.partes, total: pedido.total, links: await linksPartes(env, pedido) } : {};
+      return resposta({ situacao: s.situacao, ref, ...extra }, 200, origem);
     }
     if (req.method === 'POST') return criarPedido(req, env, origem);
     return resposta({ erro: 'Método não aceito' }, 405, origem);

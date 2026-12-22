@@ -726,7 +726,7 @@ function contaDividida() {
     <div class="cart-line"><span>No cartão, até ${LOJA.parcelasSemJuros}x de ${moeda(p.cartao / LOJA.parcelasSemJuros)}</span><span>${moeda(p.cartao)}</span></div>
     <div class="cart-line"><span>No Pix</span><span>${moeda(p.pix)}</span></div>
     <div class="cart-total"><span>Total</span><strong>${moeda(p.total)}</strong></div>
-    <button class="btn btn-big" data-pagar="misto">Continuar: primeiro o cartão, depois o Pix</button>`;
+    <button class="btn btn-big" data-pagar="misto">Continuar</button>`;
 }
 
 function alternarDividir() {
@@ -755,7 +755,8 @@ async function pagar(metodo, botao) {
   $$('[data-pagar]').forEach(b => { b.disabled = true; });
   botao.textContent = 'Abrindo o pagamento…';
   // A aba precisa ser aberta já no clique (senão o celular bloqueia); o endereço vem depois
-  const janela = window.open('', '_blank');
+  // (pedido dividido não abre nada agora: vai para a página com os dois passos)
+  const janela = metodo === 'misto' ? null : window.open('', '_blank');
   try {
     const r = await fetch(LOJA.pagamentoUrl, {
       method: 'POST',
@@ -766,12 +767,17 @@ async function pagar(metodo, botao) {
     if (d.cupomEncerrado) removerCupom();
     if (!r.ok || !d.url) throw new Error(d.erro || '');
     salvarStorage('mira-pedido', {
-      id: d.id, ref: d.ref, metodo, total: Number(d.total), url: d.url, urlPix: d.urlPix, partes: d.partes,
+      id: d.id, ref: d.ref, metodo, total: Number(d.total), url: d.url, urlPix: d.urlPix, partes: d.partes, criado: Date.now(),
       linhas: itens.map(i => `• ${i.qtd}x ${i.p.marca} — ${i.p.nome}`),
     });
-    if (janela && !janela.closed) {
+    if (metodo === 'misto') {
+      dividir = null;
+      fecharTudo();
+      history.pushState(null, '', `${location.pathname}?pagamento=pendente&ref=${encodeURIComponent(d.ref)}#/pedido`);
+      rotear();
+    } else if (janela && !janela.closed) {
       janela.location.href = d.url;
-      abaMP = { ref: d.ref, janela, parte: metodo === 'misto' ? 'cartao' : null };
+      abaMP = { ref: d.ref, janela, parte: null };
       history.pushState(null, '', `${location.pathname}?pagamento=pendente&ref=${encodeURIComponent(d.ref)}#/pedido`);
       rotear();
     } else {
@@ -900,12 +906,12 @@ function paginaPedido() {
         [titulo, texto] = ['Cartão aprovado! Falta só o Pix', `Passo 2 de 2: pague <strong>${moeda(meu.partes.pix)}</strong> no Pix para confirmar o pedido.`];
         link = meu.urlPix; rotulo = `Pagar ${moeda(meu.partes.pix)} no Pix`; parte = 'pix';
       } else {
-        titulo = partes?.cartao === 'recusado' ? 'O cartão não foi aprovado' : 'Passo 1 de 2: cartão';
-        texto = `Pague <strong>${moeda(meu.partes.cartao)}</strong> no cartão, na aba do Mercado Pago. Depois de aprovado, o Pix de ${moeda(meu.partes.pix)} aparece aqui.${partes?.cartao === 'recusado' ? ' Você pode tentar de novo com outro cartão.' : ''}`;
-        link = meu.url; rotulo = 'Abrir o pagamento no cartão'; parte = 'cartao';
+        titulo = partes?.cartao === 'recusado' ? 'O cartão não foi aprovado' : 'Seu pedido tem 2 pagamentos';
+        texto = `${partes?.cartao === 'recusado' ? 'Você pode tentar de novo com outro cartão.<br>' : ''}<strong>1.</strong> ${moeda(meu.partes.cartao)} no cartão<br><strong>2.</strong> ${moeda(meu.partes.pix)} no Pix<br><br>Depois de pagar o cartão, <strong>toque em voltar no Mercado Pago</strong>: o Pix aparece aqui.`;
+        link = meu.url; rotulo = `Pagar ${moeda(meu.partes.cartao)} no cartão`; parte = 'cartao';
       }
     }
-    const principal = parte === 'pix';
+    const principal = !!parte;
     if (!location.hash.startsWith('#/pedido')) return;
     app.innerHTML = `
       <div class="container page"><div class="empty">
@@ -913,7 +919,7 @@ function paginaPedido() {
         <p>${texto}</p>
         ${situacao === 'recusado' && !link ? `<a href="#/loja" class="btn">Voltar para a loja</a>`
           : situacao === 'conferindo' ? ''
-          : `${link ? `<a class="btn${principal ? '' : ' btn-outline'}" href="${esc(link)}" target="_blank" data-abrir-mp="${esc(ref)}" data-parte="${parte || ''}" style="margin:0 8px 8px 0">${rotulo}</a>` : ''}<a class="btn ${principal ? 'btn-outline' : 'btn-whats'}" href="https://wa.me/${LOJA.whatsapp}?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">${aprovado || !meu?.partes ? 'Enviar pedido no WhatsApp' : 'Tirar dúvida no WhatsApp'}</a>`}
+          : `${link ? `<a class="btn${principal ? '' : ' btn-outline'}" href="${esc(link)}" ${parte === 'cartao' ? '' : `target="_blank" data-abrir-mp="${esc(ref)}"`} data-parte="${parte || ''}" style="margin:0 8px 8px 0">${rotulo}</a>` : ''}<a class="btn ${principal ? 'btn-outline' : 'btn-whats'}" href="https://wa.me/${LOJA.whatsapp}?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">${aprovado || !meu?.partes ? 'Enviar pedido no WhatsApp' : 'Tirar dúvida no WhatsApp'}</a>`}
       </div></div>`;
   };
   desenhar();
@@ -930,7 +936,11 @@ function paginaPedido() {
     try {
       const r = await fetch(`${LOJA.pagamentoUrl}?ref=${encodeURIComponent(ref)}`);
       const d = await r.json();
-      if (r.ok && d.situacao) { situacao = d.situacao; partes = d.partes || null; }
+      if (r.ok && d.situacao) {
+        situacao = d.situacao; partes = d.partes || null;
+        // Link aberto em outro aparelho: os valores e os links vêm do servidor
+        if (d.valores && d.links && pedido?.ref !== ref) pedido = { ref, metodo: 'misto', partes: d.valores, total: d.total, url: d.links.cartao, urlPix: d.links.pix, linhas: [] };
+      }
     } catch {}
     if (situacao === 'conferindo') situacao = 'pendente';
     desenhar();
@@ -1077,6 +1087,16 @@ iniciarBusca();
 atualizarContadores();
 renderSacola();
 window.addEventListener('hashchange', rotear);
+
+// Pagou o cartão e saiu sem fazer o Pix: em qualquer página, mostra como terminar
+(async () => {
+  let pedido = null;
+  try { pedido = JSON.parse(localStorage.getItem('mira-pedido')); } catch {}
+  if (pedido?.metodo !== 'misto' || pedido.confirmado || !(Date.now() - pedido.criado < 24 * 60 * 60 * 1000) || location.hash.startsWith('#/pedido')) return;
+  const d = await fetch(`${LOJA.pagamentoUrl}?ref=${encodeURIComponent(pedido.ref)}`).then(r => r.json()).catch(() => ({}));
+  if (d.situacao !== 'parcial') return;
+  document.body.insertAdjacentHTML('beforeend', `<a class="falta-pix" href="${location.pathname}?pagamento=pendente&ref=${encodeURIComponent(pedido.ref)}#/pedido">Falta o Pix de ${moeda(pedido.partes.pix)} do seu pedido. <strong>Terminar de pagar</strong></a>`);
+})();
 
 // Estoque real (baixa sozinho quando um pedido é pago)
 if (LOJA.pagamentoUrl) {
