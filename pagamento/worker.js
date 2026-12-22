@@ -191,7 +191,8 @@ async function telegram(env, texto) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ chat_id: chat, text: texto, parse_mode: 'HTML', disable_web_page_preview: true }),
-  });
+  }).catch(e => ({ ok: false, status: String(e) }));
+  if (!r.ok) console.log('Telegram não recebeu', r.status);
   return r.ok;
 }
 
@@ -235,41 +236,66 @@ async function avisarParcial(env, ref, pedido, pago) {
   if (foi) await env.MIRA.put(`aviso:${ref}`, '1', { expirationTtl: 60 * 60 * 72 });
 }
 
-// Pedido pago: marca, baixa o estoque e avisa (uma vez só)
+// Pedido pago: marca, baixa o estoque (uma vez só) e avisa
 async function confirmarPedido(env, ref, liquido) {
   const pedido = await env.MIRA.get(`pedido:${ref}`, 'json');
-  if (!pedido || pedido.status === 'pago') return;
+  if (!pedido) return;
+  if (pedido.status === 'pago') return avisarPago(env, pedido);
   if (pedido.cupom) await cupomPago(env, ref);
   // O estoque guarda os pedidos já baixados, para nunca baixar o mesmo pedido duas vezes
   const banco = await lerEstoque(env);
   banco._feitos = banco._feitos || [];
-  if (banco._feitos.includes(ref)) return;
-
   const avisos = [];
-  for (const i of pedido.itens) {
-    const antes = banco[i.id] ?? i.estoqueSite ?? 0;
-    banco[i.id] = Math.max(0, antes - i.qtd);
-    if (banco[i.id] === 0) avisos.push(`⚠️ <b>${html(i.nome)}</b> esgotou`);
-    else if (banco[i.id] === 1) avisos.push(`Resta 1 de ${html(i.nome)}`);
+  if (!banco._feitos.includes(ref)) {
+    for (const i of pedido.itens) {
+      const antes = banco[i.id] ?? i.estoqueSite ?? 0;
+      banco[i.id] = Math.max(0, antes - i.qtd);
+      if (banco[i.id] === 0) avisos.push(`⚠️ <b>${html(i.nome)}</b> esgotou`);
+      else if (banco[i.id] === 1) avisos.push(`Resta 1 de ${html(i.nome)}`);
+    }
+    banco._feitos = [...banco._feitos, ref].slice(-300);
+    await env.MIRA.put('estoque', JSON.stringify(banco));
   }
-  banco._feitos = [...banco._feitos, ref].slice(-300);
-  await env.MIRA.put('estoque', JSON.stringify(banco));
   pedido.status = 'pago';
   pedido.pagoEm = new Date().toISOString();
   pedido.liquido = liquido || null;
+  pedido.avisado = false;
+  pedido.avisos = avisos;
   await env.MIRA.put(`pedido:${ref}`, JSON.stringify(pedido));
-  await env.MIRA.delete(`pend:${ref}`);
+  await avisarPago(env, pedido);
+}
 
-  await telegram(env, [
-    `🛍️ <b>Pedido pago — ${ref}</b>`,
-    '',
-    ...linhasCliente(pedido),
-    '',
-    ...linhasItens(pedido),
-    '',
-    `💰 <b>${moeda(pedido.total)}</b> ${comoPagou(pedido)}${pedido.liquido ? ` (cai ${moeda(pedido.liquido)})` : ''}`,
-    ...(avisos.length ? ['', ...avisos] : []),
-  ].join('\n'));
+// Avisa a Duda do pedido pago. Ele só sai da fila (`pend:`) quando o Telegram confirma que recebeu;
+// se falhar, a próxima conferência tenta de novo, por até 48 h depois de o pedido ser criado
+async function avisarPago(env, pedido) {
+  const { ref, avisos = [] } = pedido;
+  if (pedido.avisado === false) {
+    const foi = await telegram(env, [
+      `🛍️ <b>Pedido pago — ${ref}</b>`,
+      '',
+      ...linhasCliente(pedido),
+      '',
+      ...linhasItens(pedido),
+      '',
+      `💰 <b>${moeda(pedido.total)}</b> ${comoPagou(pedido)}${pedido.liquido ? ` (cai ${moeda(pedido.liquido)})` : ''}`,
+      ...(avisos.length ? ['', ...avisos] : []),
+    ].join('\n'));
+    if (!foi) return;
+    await env.MIRA.put(`pedido:${ref}`, JSON.stringify({ ...pedido, avisado: true }));
+  }
+  await env.MIRA.delete(`pend:${ref}`);
+}
+
+async function conferirPedido(env, k) {
+  const ref = k.name.slice(5);
+  const criado = Number(k.metadata?.criado || 0);
+  const pedido = await env.MIRA.get(`pedido:${ref}`, 'json');
+  if (pedido?.status === 'pago') return avisarPago(env, pedido); // já baixou o estoque: falta só o aviso sair
+  const s = await situacaoMP(env, ref, pedido);
+  if (s?.situacao === 'aprovado') await confirmarPedido(env, ref, s.liquido);
+  else if (s?.situacao === 'parcial' && pedido) {
+    if (s.partes?.cartao !== 'analise' && Date.now() - (s.quando || criado) > ESPERA_PARCIAL && !await env.MIRA.get(`aviso:${ref}`)) await avisarParcial(env, ref, pedido, s.pago);
+  } else if (Date.now() - criado > UM_DIA) await env.MIRA.delete(k.name);
 }
 
 // Confere todos os pedidos pendentes (roda a cada 2 minutos: cada vez gasta 1 list do KV, limite grátis 1.000/dia)
@@ -277,14 +303,8 @@ async function conferirPendentes(env) {
   await ligarTelegram(env);
   const { keys } = await env.MIRA.list({ prefix: 'pend:' });
   for (const k of keys) {
-    const ref = k.name.slice(5);
-    const criado = Number(k.metadata?.criado || 0);
-    const pedido = await env.MIRA.get(`pedido:${ref}`, 'json');
-    const s = await situacaoMP(env, ref, pedido);
-    if (s?.situacao === 'aprovado') await confirmarPedido(env, ref, s.liquido);
-    else if (s?.situacao === 'parcial' && pedido) {
-      if (s.partes?.cartao !== 'analise' && Date.now() - (s.quando || criado) > ESPERA_PARCIAL && !await env.MIRA.get(`aviso:${ref}`)) await avisarParcial(env, ref, pedido, s.pago);
-    } else if (Date.now() - criado > UM_DIA) await env.MIRA.delete(k.name);
+    // Um pedido com problema não impede de conferir os outros
+    try { await conferirPedido(env, k); } catch (e) { console.log('Falhou ao conferir', k.name, String(e)); }
   }
   await limparReservas(env);
 }
