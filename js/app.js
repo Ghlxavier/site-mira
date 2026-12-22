@@ -723,8 +723,8 @@ function contaDividida() {
   const p = partesDivididas();
   if (!p) return `<p class="muted small">Digite um valor entre ${moeda(PARTE_MINIMA)} e ${moeda(resumoSacola().pix.total - PARTE_MINIMA)}.</p>`;
   return `
-    <div class="cart-line"><span>No cartão, até ${LOJA.parcelasSemJuros}x de ${moeda(p.cartao / LOJA.parcelasSemJuros)}</span><span>${moeda(p.cartao)}</span></div>
-    <div class="cart-line"><span>No Pix</span><span>${moeda(p.pix)}</span></div>
+    <div class="cart-line"><span>1. No Pix</span><span>${moeda(p.pix)}</span></div>
+    <div class="cart-line"><span>2. No cartão, até ${LOJA.parcelasSemJuros}x de ${moeda(p.cartao / LOJA.parcelasSemJuros)}</span><span>${moeda(p.cartao)}</span></div>
     <div class="cart-total"><span>Total</span><strong>${moeda(p.total)}</strong></div>
     <button class="btn btn-big" data-pagar="misto">Continuar</button>`;
 }
@@ -744,13 +744,15 @@ let abaMP = null; // aba do Mercado Pago aberta por esta página: { ref, janela 
 
 const linkPedido = ref => `${location.pathname}?pagamento=pendente&ref=${encodeURIComponent(ref)}#/pedido`;
 
-// Pedido dividido deste aparelho com o cartão pago e o Pix faltando
-async function pedidoFaltandoPix() {
+// Pedido dividido deste aparelho com só uma parte paga
+async function pedidoPelaMetade() {
   let pedido = null;
   try { pedido = JSON.parse(localStorage.getItem('mira-pedido')); } catch {}
   if (pedido?.metodo !== 'misto' || pedido.confirmado || !(Date.now() - pedido.criado < 24 * 60 * 60 * 1000)) return null;
   const d = await fetch(`${LOJA.pagamentoUrl}?ref=${encodeURIComponent(pedido.ref)}`).then(r => r.json()).catch(() => ({}));
-  return d.situacao === 'parcial' ? pedido : null;
+  if (d.situacao !== 'parcial') return null;
+  const falta = d.partes?.pix === 'aprovado' ? 'cartao' : 'pix';
+  return { ...pedido, falta: `${moeda(pedido.partes[falta])} no ${falta === 'pix' ? 'Pix' : 'cartão'}` };
 }
 
 async function pagar(metodo, botao) {
@@ -764,8 +766,8 @@ async function pagar(metodo, botao) {
   const partes = metodo === 'misto' ? partesDivididas() : null;
   if (metodo === 'misto' && !partes) return;
   $$('[data-pagar]').forEach(b => { b.disabled = true; });
-  // Já tem um pedido com o cartão pago esperando o Pix: termina aquele, não cobra o cartão de novo
-  const aberto = await pedidoFaltandoPix();
+  // Já tem um pedido com uma parte paga: termina aquele, não cobra de novo
+  const aberto = await pedidoPelaMetade();
   if (aberto) { fecharTudo(); renderSacola(); location.href = linkPedido(aberto.ref); return; }
   botao.textContent = 'Abrindo o pagamento…';
   // A aba precisa ser aberta já no clique (senão o celular bloqueia); o endereço vem depois
@@ -927,7 +929,7 @@ function paginaPedido() {
   if (situacao === 'aprovado' && pedido?.metodo === 'pix' && !pedido?.confirmado) situacao = 'conferindo';
 
   let partes = null; // situação de cada parte, no pedido dividido
-  let codigoPixParte = null, pixFalhou = false, pixNaTela = false;
+  let codigoPixParte = null, pixFalhou = false, pixNaTela = false, vencido = false;
   let cartaoNaTela = false, cartaoFalhou = false, cartaoAprovado = false, emAnalise = false;
 
   // Formulário do cartão dentro do site; se não carregar, sobra o link do Mercado Pago
@@ -958,10 +960,9 @@ function paginaPedido() {
                 body: JSON.stringify({ cartaoDoPedido: ref, cartao: { ...dados, aparelho: window.MP_DEVICE_SESSION_ID } }),
               });
               d = await r.json();
-            } catch { d = { erro: 'A conexão caiu. Aguarde um instante: se o cartão tiver passado, o Pix aparece aqui sozinho.' }; }
+            } catch { d = { erro: 'A conexão caiu. Aguarde um instante: se o cartão tiver passado, esta página confirma sozinha.' }; }
             if (d.situacao === 'aprovado' || d.situacao === 'analise') {
               cartaoAprovado = d.situacao === 'aprovado'; emAnalise = !cartaoAprovado;
-              codigoPixParte = d.codigo || null;
               cartaoNaTela = false; tentativas = 0;
               fecharFormCartao();
               conferir();
@@ -984,7 +985,9 @@ function paginaPedido() {
   const desenhar = () => {
     const aprovado = situacao === 'aprovado';
     const meu = pedido?.ref === ref ? pedido : null;
-    const faltaPix = !aprovado && partes?.cartao === 'aprovado';
+    // Dividido: primeiro o Pix (aqui na página), depois o cartão
+    const faltaPix = meu?.metodo === 'misto' && !aprovado && !!partes && partes.pix !== 'aprovado';
+    const cartaoPago = partes?.cartao === 'aprovado';
     // A tela de Pix do Mercado Pago não volta sozinha: pago, fechamos a aba e a cliente cai aqui
     if (abaMP?.ref === ref && (aprovado || (abaMP.parte && partes?.[abaMP.parte] === 'aprovado'))) {
       try { abaMP.janela.close(); window.focus(); } catch {}
@@ -1007,33 +1010,34 @@ function paginaPedido() {
     if (situacao === 'parcial') [titulo, texto] = ['Falta uma parte do pagamento', 'Já recebemos uma parte, mas o pedido só é confirmado com o valor completo. Fale com a gente no WhatsApp para terminar.'];
     if (meu?.metodo === 'misto' && !aprovado) {
       if (faltaPix) {
-        [titulo, texto] = ['Cartão aprovado! Falta só o Pix', `Passo 2 de 2: pague <strong>${moeda(meu.partes.pix)}</strong> no Pix para confirmar o pedido.`];
-        if (pixFalhou) { link = meu.urlPix; rotulo = `Pagar ${moeda(meu.partes.pix)} no Pix`; parte = 'pix'; }
+        [titulo, texto] = [cartaoPago ? 'Cartão aprovado! Falta só o Pix' : 'Primeiro o Pix, depois o cartão', `Pague <strong>${moeda(meu.partes.pix)}</strong> no Pix${cartaoPago ? ' para confirmar o pedido' : `. Depois, o cartão de ${moeda(meu.partes.cartao)} aparece aqui`}.`];
+        if (vencido) { [titulo, texto] = ['Este pedido venceu', 'Nada foi cobrado. Seus produtos continuam na sacola: é só fazer o pedido de novo.']; link = null; }
+        else if (pixFalhou) { link = meu.urlPix; rotulo = `Pagar ${moeda(meu.partes.pix)} no Pix`; parte = 'pix'; }
         else { texto = 'Gerando o seu código Pix…'; link = null; }
       } else {
-        titulo = partes?.cartao === 'recusado' ? 'O cartão não foi aprovado' : 'Seu pedido tem 2 pagamentos';
-        texto = `${partes?.cartao === 'recusado' ? 'Você pode tentar de novo com outro cartão.<br>' : ''}<strong>1.</strong> ${moeda(meu.partes.cartao)} no cartão<br><strong>2.</strong> ${moeda(meu.partes.pix)} no Pix<br><br>Depois de pagar o cartão, <strong>toque em voltar no Mercado Pago</strong>: o Pix aparece aqui.`;
+        titulo = partes?.cartao === 'recusado' ? 'O cartão não foi aprovado' : 'Pix recebido! Falta só o cartão';
+        texto = `${partes?.cartao === 'recusado' ? 'Seu Pix está guardado. Tente de novo ou use outro cartão.<br>' : ''}Pague <strong>${moeda(meu.partes.cartao)}</strong> no cartão, em até ${LOJA.parcelasSemJuros}x. Quando ele for aprovado, seu pedido está confirmado.`;
         link = meu.url; rotulo = `Pagar ${moeda(meu.partes.cartao)} no cartão`; parte = 'cartao';
-        if (LOJA.mpPublicKey && !partes) { titulo = 'Seu pedido tem 2 pagamentos'; texto = 'Abrindo o pagamento…'; link = null; }
+        if (!partes) { titulo = 'Seu pedido tem 2 pagamentos'; texto = 'Abrindo o pagamento…'; link = null; }
         if (!link && partes) texto = 'O formulário do cartão não abriu. Recarregue a página para tentar de novo ou fale com a gente no WhatsApp.';
-        if (emAnalise) { titulo = 'Cartão em análise'; texto = `O Mercado Pago está conferindo o seu cartão. Pode levar alguns minutos. Quando aprovar, o Pix de ${moeda(meu.partes.pix)} aparece aqui. Não precisa pagar de novo.`; link = null; }
+        if (emAnalise) { titulo = 'Cartão em análise'; texto = `O Mercado Pago está conferindo o seu cartão. Pode levar alguns minutos. Quando aprovar, esta página confirma o pedido. Não precisa pagar de novo.`; link = null; }
       }
     }
     const principal = !!parte;
     if (!location.hash.startsWith('#/pedido')) return;
-    const codigoNaTela = faltaPix ? codigoPixParte : meu?.metodo === 'pix' && situacao === 'pendente' ? meu.codigo : null;
+    const codigoNaTela = faltaPix ? (vencido ? null : codigoPixParte) : meu?.metodo === 'pix' && situacao === 'pendente' ? meu.codigo : null;
     if (codigoNaTela) {
       if (pixNaTela) return; // não redesenha por cima enquanto a cliente copia o código
       pixNaTela = true;
       app.innerHTML = `
         <div class="container page pix-page">
-          <h1 class="page-title">${faltaPix ? 'Cartão aprovado! Falta só o Pix' : 'Pague com Pix'}</h1>
+          <h1 class="page-title">${!faltaPix ? 'Pague com Pix' : cartaoPago ? 'Cartão aprovado! Falta só o Pix' : 'Primeiro o Pix, depois o cartão'}</h1>
           <p class="pix-valor">${moeda(faltaPix ? meu.partes.pix : meu.total)}</p>
           ${blocoPix(codigoNaTela)}
           <ol class="pix-passos">
             <li>Abra o app do seu banco e escolha pagar com Pix (QR Code ou copia e cola).</li>
             <li>Confira o valor e conclua o pagamento.</li>
-            <li>Volte para esta página: ela confirma o pedido sozinha.</li>
+            <li>${faltaPix && !cartaoPago ? `<strong>Volte para esta página</strong>: o cartão de ${moeda(meu.partes.cartao)} aparece aqui para terminar.` : 'Volte para esta página: ela confirma o pedido sozinha.'}</li>
           </ol>
           <a class="btn btn-outline" href="https://wa.me/${LOJA.whatsapp}?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">Tirar dúvida no WhatsApp</a>
         </div>`;
@@ -1046,9 +1050,9 @@ function paginaPedido() {
       cartaoNaTela = true;
       app.innerHTML = `
         <div class="container page pix-page">
-          <h1 class="page-title">Primeiro o cartão, depois o Pix</h1>
+          <h1 class="page-title">Pix recebido! Falta só o cartão</h1>
           <p class="pix-valor">${moeda(meu.partes.cartao)}</p>
-          <p class="muted">Agora no cartão. Depois de aprovado, o Pix de ${moeda(meu.partes.pix)} aparece nesta mesma página.</p>
+          <p class="muted">Digite o cartão aqui. Quando ele for aprovado, seu pedido está confirmado.</p>
           <p class="cartao-aviso" id="cartao-aviso" role="alert" hidden></p>
           <p class="muted" id="cartao-carregando">Carregando o formulário…</p>
           <div id="form-cartao"></div>
@@ -1062,7 +1066,7 @@ function paginaPedido() {
       <div class="container page"><div class="empty">
         <h3>${titulo}</h3>
         <p>${texto}</p>
-        ${situacao === 'recusado' && !link ? `<a href="#/loja" class="btn">Voltar para a loja</a>`
+        ${(situacao === 'recusado' && !link && !emAnalise) || vencido ? `<a href="#/loja" class="btn">Voltar para a loja</a>`
           : situacao === 'conferindo' ? ''
           : `${link ? `<a class="btn${principal ? '' : ' btn-outline'}" href="${esc(link)}" ${parte === 'cartao' ? '' : `target="_blank" data-abrir-mp="${esc(ref)}"`} data-parte="${parte || ''}" style="margin:0 8px 8px 0">${rotulo}</a>` : ''}<a class="btn ${principal ? 'btn-outline' : 'btn-whats'}" href="https://wa.me/${LOJA.whatsapp}?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">${aprovado || !meu?.partes ? 'Enviar pedido no WhatsApp' : 'Tirar dúvida no WhatsApp'}</a>`}
       </div></div>`;
@@ -1082,22 +1086,25 @@ function paginaPedido() {
       const r = await fetch(`${LOJA.pagamentoUrl}?ref=${encodeURIComponent(ref)}`);
       const d = await r.json();
       if (r.ok && d.situacao) {
-        situacao = d.situacao; partes = d.partes || null;
+        situacao = d.situacao; partes = d.partes || null; vencido = !!d.vencido && situacao !== 'parcial';
+        if (partes) codigoPixParte = partes.pix === 'recusado' ? null : d.codigo || codigoPixParte; // Pix vencido: gera outro
         // Link aberto em outro aparelho: os valores e os links vêm do servidor
         if (d.valores && d.links && pedido?.ref !== ref) pedido = { ref, metodo: 'misto', partes: d.valores, total: d.total, url: d.links.cartao, urlPix: d.links.pix, linhas: [] };
         if (d.codigo && pedido?.ref !== ref) pedido = { ref, metodo: 'pix', codigo: d.codigo, total: d.total, linhas: [] };
       }
     } catch {}
     // O cartão acabou de passar aqui: a busca do Mercado Pago demora uns segundos para mostrar
-    if (cartaoAprovado && partes && partes.cartao !== 'aprovado') { partes = { ...partes, cartao: 'aprovado' }; situacao = 'parcial'; }
-    if (partes?.cartao === 'recusado') emAnalise = false;
+    if (cartaoAprovado && partes && partes.cartao !== 'aprovado') { partes = { ...partes, cartao: 'aprovado' }; situacao = partes.pix === 'aprovado' ? 'aprovado' : 'parcial'; }
+    if (partes?.cartao === 'analise') emAnalise = true;
+    else if (partes?.cartao === 'recusado') emAnalise = false;
     if (situacao === 'conferindo') situacao = 'pendente';
-    if (partes?.cartao === 'aprovado' && situacao !== 'aprovado' && !codigoPixParte && !pixFalhou) {
+    if (partes && partes.pix !== 'aprovado' && situacao !== 'aprovado' && !codigoPixParte && !pixFalhou && !vencido) {
       desenhar();
       // Gera o Pix e mostra aqui mesmo; se falhar, sobra o link do Mercado Pago
       try {
         const r = await fetch(LOJA.pagamentoUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pixDoPedido: ref }) });
-        codigoPixParte = (await r.json()).codigo || null;
+        const d = await r.json();
+        codigoPixParte = d.codigo || null; vencido = !!d.vencido;
       } catch {}
       pixFalhou = !codigoPixParte;
     }
@@ -1246,12 +1253,12 @@ atualizarContadores();
 renderSacola();
 window.addEventListener('hashchange', rotear);
 
-// Pagou o cartão e saiu sem fazer o Pix: em qualquer página, mostra como terminar
+// Pagou só uma parte e saiu: em qualquer página, mostra como terminar
 (async () => {
   if (location.hash.startsWith('#/pedido')) return;
-  const pedido = await pedidoFaltandoPix();
+  const pedido = await pedidoPelaMetade();
   if (!pedido) return;
-  document.body.insertAdjacentHTML('beforeend', `<a class="falta-pix" href="${linkPedido(pedido.ref)}">Falta o Pix de ${moeda(pedido.partes.pix)} do seu pedido. <strong>Terminar de pagar</strong></a>`);
+  document.body.insertAdjacentHTML('beforeend', `<a class="falta-pix" href="${linkPedido(pedido.ref)}">Falta pagar ${pedido.falta} do seu pedido. <strong>Terminar de pagar</strong></a>`);
 })();
 
 // Estoque real (baixa sozinho quando um pedido é pago)

@@ -10,7 +10,7 @@ const SITE = 'https://mirabeautyimports.com.br';
 const ORIGENS = [SITE, 'https://www.mirabeautyimports.com.br', 'http://localhost:5501'];
 const PARCELAS = 3;
 const UM_DIA = 26 * 60 * 60 * 1000;
-const ESPERA_PARCIAL = 10 * 60 * 1000; // pedido de mais de 10 min com só uma parte paga: avisa a Duda
+const ESPERA_PARCIAL = 10 * 60 * 1000; // 10 min depois de pagar só uma parte: avisa a Duda
 const PARTE_MINIMA = 5; // menor valor de cada parte no pedido dividido
 const RESERVA_CUPOM = 2 * 60 * 60 * 1000; // pedido com cupom limitado não pago em 2 h devolve a vaga
 
@@ -69,7 +69,7 @@ async function lerEstoque(env) {
 const estoqueDe = (banco, id, p) => banco[id] ?? p.estoque;
 
 // ---------- Situação do pagamento no Mercado Pago ----------
-// Pedido dividido (parte no cartão, parte no Pix) tem a referência terminada em -2X
+// Pedido dividido (parte no Pix, parte no cartão) tem a referência terminada em -2X
 // e vira duas ordens no Mercado Pago: REF-CARTAO e REF-PIX.
 const dividido = ref => ref.endsWith('-2X');
 
@@ -89,7 +89,8 @@ function resumirPagamentos(pags, esperado) {
   const andamento = pags.some(p => ['pending', 'in_process', 'authorized'].includes(p.status));
   const situacao = ok.length ? (esperado == null || pago >= esperado - 0.05 ? 'aprovado' : 'parcial')
     : !pags.length || andamento ? 'pendente' : 'recusado';
-  return { situacao, pago, liquido, andamento };
+  const quando = Math.max(0, ...ok.map(p => Date.parse(p.date_approved) || 0)); // hora do último pagamento aprovado
+  return { situacao, pago, liquido, andamento, quando };
 }
 
 // Situação do pedido inteiro. `pedido` é o que está guardado no banco (traz os valores esperados)
@@ -109,7 +110,9 @@ async function situacaoMP(env, ref, pedido) {
   return {
     situacao: sts.every(t => t === 'aprovado') ? 'aprovado' : pago > 0 ? 'parcial' : sts.includes('recusado') ? 'recusado' : 'pendente',
     pago, liquido: cartao.liquido + pix.liquido, andamento: cartao.andamento || pix.andamento,
-    partes: { cartao: cartao.situacao, pix: pix.situacao },
+    quando: Math.max(cartao.quando, pix.quando),
+    // Cartão em análise não é cartão por pagar: a página não pode pedir para pagar de novo
+    partes: { cartao: cartao.situacao === 'pendente' && cartao.andamento ? 'analise' : cartao.situacao, pix: pix.situacao },
   };
 }
 
@@ -155,18 +158,24 @@ async function cancelarOrdem(env, id) {
 
 // Devolve a vaga só depois de cancelar o pedido no Mercado Pago (senão ainda poderia ser pago)
 async function devolverVaga(env, uso) {
+  const pedido = await env.MIRA.get(`pedido:${uso.ref}`, 'json');
   if (uso.ordem) {
-    const s = await situacaoMP(env, uso.ref, await env.MIRA.get(`pedido:${uso.ref}`, 'json'));
+    const s = await situacaoMP(env, uso.ref, pedido);
     if (!s) return;
     if (s.situacao === 'aprovado') { await cupomPago(env, uso.ref); return; }
     if (s.pago > 0) return; // já pagou uma parte: não cancela nem devolve
     const vencida = Date.now() - uso.criado > UM_DIA && !s.andamento;
     let canceladas = true;
-    for (const id of uso.ordem.split(',')) canceladas = await cancelarOrdem(env, id) && canceladas;
+    // Pix primeiro: se ele acabou de ser pago, não cancela, e o cartão tem que continuar aberto
+    const ids = uso.ordem.split(',').sort((a, b) => b.startsWith('pix:') - a.startsWith('pix:'));
+    for (const id of ids) {
+      if (!await cancelarOrdem(env, id)) { canceladas = false; if (!vencida) break; }
+    }
     if (!canceladas && !vencida) return;
   }
   await soltarCupom(env, uso.ref);
   await env.MIRA.delete(`pend:${uso.ref}`);
+  if (pedido) await env.MIRA.put(`pedido:${uso.ref}`, JSON.stringify({ ...pedido, status: 'cancelado' }));
 }
 
 async function limparReservas(env) {
@@ -274,7 +283,7 @@ async function conferirPendentes(env) {
     const s = await situacaoMP(env, ref, pedido);
     if (s?.situacao === 'aprovado') await confirmarPedido(env, ref, s.liquido);
     else if (s?.situacao === 'parcial' && pedido) {
-      if (Date.now() - criado > ESPERA_PARCIAL && !await env.MIRA.get(`aviso:${ref}`)) await avisarParcial(env, ref, pedido, s.pago);
+      if (s.partes?.cartao !== 'analise' && Date.now() - (s.quando || criado) > ESPERA_PARCIAL && !await env.MIRA.get(`aviso:${ref}`)) await avisarParcial(env, ref, pedido, s.pago);
     } else if (Date.now() - criado > UM_DIA) await env.MIRA.delete(k.name);
   }
   await limparReservas(env);
@@ -334,14 +343,13 @@ async function linksPartes(env, pedido) {
   return links;
 }
 
-// Pix da segunda parte do pedido dividido, gerado aqui e mostrado no próprio site
-// (a página do Mercado Pago deu erro para uma cliente que já tinha pago o cartão)
+// Gera de novo o Pix do pedido dividido (venceu ou não foi gerado na criação)
 async function gerarPixParte(env, ref, origem) {
   const pedido = await env.MIRA.get(`pedido:${ref}`, 'json');
   if (!pedido?.partes || pedido.status === 'pago') return resposta({ erro: 'Pedido inválido' }, 400, origem);
   const s = await situacaoMP(env, ref, pedido);
   if (!s) return resposta({ erro: 'Não foi possível consultar' }, 502, origem);
-  if (s.partes.cartao !== 'aprovado') return resposta({ erro: 'Pague primeiro a parte do cartão' }, 409, origem);
+  if (!s.pago && (pedido.status === 'cancelado' || Date.now() - Date.parse(pedido.criado) > 20 * 60 * 60 * 1000)) return resposta({ erro: 'Este pedido venceu', vencido: true }, 410, origem);
   if (s.partes.pix === 'aprovado') return resposta({ erro: 'O Pix já foi pago' }, 409, origem);
   if (pedido.pix && s.partes.pix !== 'recusado' && Date.now() - pedido.pix.criado < 23 * 60 * 60 * 1000) return resposta({ codigo: pedido.pix.codigo }, 200, origem);
 
@@ -386,7 +394,7 @@ async function criarPix(env, pedido) {
   return pix.codigo;
 }
 
-// Cartão da primeira parte, digitado no formulário do Mercado Pago dentro do site.
+// Cartão da segunda parte, digitado no formulário do Mercado Pago dentro do site.
 // O número do cartão não passa por aqui: chega só um código (token) que vale uma vez.
 const TENTATIVAS_CARTAO = 8; // evita que usem o site para testar cartões
 async function pagarCartaoParte(env, ref, c, origem) {
@@ -435,8 +443,7 @@ async function pagarCartaoParte(env, ref, c, origem) {
   });
   const d = await r.json().catch(() => ({}));
   if (d.status === 'approved') {
-    const codigo = await criarPix(env, pedido); // já devolve o Pix, sem esperar a busca do Mercado Pago atualizar
-    return resposta({ situacao: 'aprovado', codigo }, 200, origem);
+    return resposta({ situacao: 'aprovado' }, 200, origem);
   }
   if (['in_process', 'pending', 'authorized'].includes(d.status)) return resposta({ situacao: 'analise' }, 200, origem);
   console.log('Cartão recusado', ref, r.status, d.status_detail || JSON.stringify([d.message, d.cause]));
@@ -517,7 +524,13 @@ async function criarPedido(req, env, origem) {
   let pixSite = null;
   if (partes) {
     const nomes = guardar.map(i => `${i.qtd}x ${i.marca} ${i.nome}`).join(' + ');
+    // O Pix vem primeiro, no próprio site; o cartão fica por último (depois dele não falta nada,
+    // então não importa se a cliente não voltar do Mercado Pago)
     for (const m of ['cartao', 'pix']) {
+      if (m === 'pix' && corpo.pixNoSite) {
+        pixSite = await cobrarPix(env, { ref: `${ref}-PIX`, valor: partes.pix, itens: guardar, prefixo: 'Parte no Pix: ', repetir: `${ref}-PIX` });
+        if (pixSite) { ordens.push({ id: `pix:${pixSite.id}`, url: null }); continue; }
+      }
       ordens.push(await criarOrdem(env, {
         ref: `${ref}-${m.toUpperCase()}`, volta: ref, metodo: m, total: partes[m],
         itens: [{ title: `Parte no ${m === 'pix' ? 'Pix' : 'cartão'}: ${nomes}`.slice(0, 256), unit_price: reais(partes[m]), quantity: 1, external_code: m }],
@@ -547,7 +560,7 @@ async function criarPedido(req, env, origem) {
 
   return resposta({
     url: ordens[0].url, id: ordens[0].id, ref, total: reais(total), ...(pixSite && { codigo: pixSite.codigo }),
-    ...(partes && { partes, urlPix: ordens[1].url }), // dividido: primeiro o cartão (pode ser recusado), depois o Pix
+    ...(partes && { partes, urlPix: ordens[1].url }), // dividido: `url` é o cartão, que o site só mostra depois do Pix pago
   }, 200, origem);
 }
 
@@ -575,7 +588,7 @@ export default {
       const s = await situacaoMP(env, ref, pedido);
       if (!s) return resposta({ erro: 'Não foi possível consultar' }, 502, origem);
       // Dividido: manda também os valores e os links, para o pedido continuar em qualquer aparelho
-      const extra = s.partes && pedido?.partes ? { partes: s.partes, valores: pedido.partes, total: pedido.total, links: await linksPartes(env, pedido) } : pedido?.metodo === 'pix' && pedido.pix && s.situacao === 'pendente' ? { codigo: pedido.pix.codigo, total: pedido.total } : {};
+      const extra = s.partes && pedido?.partes ? { partes: s.partes, valores: pedido.partes, total: pedido.total, links: await linksPartes(env, pedido), codigo: pedido.pix?.codigo, vencido: pedido.status === 'cancelado' || undefined } : pedido?.metodo === 'pix' && pedido.pix && s.situacao === 'pendente' ? { codigo: pedido.pix.codigo, total: pedido.total } : {};
       return resposta({ situacao: s.situacao, ref, ...extra }, 200, origem);
     }
     if (req.method === 'POST') return criarPedido(req, env, origem);
