@@ -334,6 +334,12 @@ async function gerarPixParte(env, ref, origem) {
   if (s.partes.pix === 'aprovado') return resposta({ erro: 'O Pix já foi pago' }, 409, origem);
   if (pedido.pix && s.partes.pix !== 'recusado' && Date.now() - pedido.pix.criado < 23 * 60 * 60 * 1000) return resposta({ codigo: pedido.pix.codigo }, 200, origem);
 
+  const codigo = await criarPix(env, pedido);
+  return codigo ? resposta({ codigo }, 200, origem) : resposta({ erro: 'Não foi possível gerar o Pix' }, 502, origem);
+}
+
+async function criarPix(env, pedido) {
+  const ref = pedido.ref;
   const r = await fetch('https://api.mercadopago.com/v1/payments', {
     method: 'POST',
     headers: {
@@ -353,13 +359,70 @@ async function gerarPixParte(env, ref, origem) {
   const codigo = d.point_of_interaction?.transaction_data?.qr_code;
   if (!r.ok || !codigo) {
     console.log('Não gerou o Pix', ref, r.status, JSON.stringify([d.message, d.error, d.cause, d.status_detail]));
-    return resposta({ erro: 'Não foi possível gerar o Pix' }, 502, origem);
+    return null;
   }
   await env.MIRA.put(`pedido:${ref}`, JSON.stringify({ ...pedido, pix: { id: d.id, codigo, criado: Date.now() } }));
   // Fecha o link antigo do Pix, para ninguém pagar duas vezes
   const antiga = pedido.links?.pix?.match(/order_id=(\w+)/)?.[1];
   if (antiga) await cancelarOrdem(env, antiga);
-  return resposta({ codigo }, 200, origem);
+  return codigo;
+}
+
+// Cartão da primeira parte, digitado no formulário do Mercado Pago dentro do site.
+// O número do cartão não passa por aqui: chega só um código (token) que vale uma vez.
+const TENTATIVAS_CARTAO = 8; // evita que usem o site para testar cartões
+async function pagarCartaoParte(env, ref, c, origem) {
+  const pedido = await env.MIRA.get(`pedido:${ref}`, 'json');
+  if (!pedido?.partes || pedido.status === 'pago') return resposta({ erro: 'Pedido inválido' }, 400, origem);
+  if (Date.now() - Date.parse(pedido.criado) > UM_DIA) return resposta({ erro: 'Este pedido venceu. Monte a sacola de novo.' }, 410, origem);
+  const parcelas = Math.floor(Number(c?.installments));
+  if (!c?.token || !c.payment_method_id || !c.payer?.email || !(parcelas >= 1 && parcelas <= PARCELAS)) return resposta({ erro: 'Confira os dados do cartão' }, 400, origem);
+
+  const feitos = await pagamentosMP(env, `${ref}-CARTAO`);
+  if (!feitos) return resposta({ erro: 'Não foi possível consultar' }, 502, origem);
+  const antes = resumirPagamentos(feitos, pedido.partes.cartao);
+  if (antes.situacao === 'aprovado') return resposta({ situacao: 'aprovado' }, 200, origem);
+  if (antes.andamento) return resposta({ situacao: 'analise' }, 200, origem);
+  if (feitos.length >= TENTATIVAS_CARTAO) return resposta({ erro: 'Muitas tentativas neste pedido. Fale com a gente no WhatsApp.' }, 429, origem);
+
+  // Fecha o link do Mercado Pago desta parte: o cartão só pode ser cobrado por um caminho
+  const link = pedido.links?.cartao?.match(/order_id=(\w+)/)?.[1];
+  if (link && !pedido.linkCartaoFechado) {
+    if (!await cancelarOrdem(env, link)) return resposta({ erro: 'Não foi possível abrir o pagamento no cartão. Tente de novo.' }, 502, origem);
+    pedido.linkCartaoFechado = true;
+    await env.MIRA.put(`pedido:${ref}`, JSON.stringify(pedido));
+  }
+
+  const [nome, ...resto] = pedido.nome.split(' ');
+  const r = await fetch('https://api.mercadopago.com/v1/payments', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${env.MP_ACCESS_TOKEN}`,
+      'X-Idempotency-Key': `${ref}-${String(c.token).slice(0, 64)}`, // o mesmo envio repetido não cobra duas vezes
+      ...(c.aparelho && { 'X-meli-session-id': String(c.aparelho).slice(0, 200) }), // ajuda a antifraude a aprovar
+    },
+    body: JSON.stringify({
+      token: String(c.token),
+      transaction_amount: pedido.partes.cartao, // o valor vem do pedido guardado, nunca do navegador
+      installments: parcelas,
+      payment_method_id: String(c.payment_method_id),
+      ...(c.issuer_id && { issuer_id: String(c.issuer_id) }),
+      external_reference: `${ref}-CARTAO`,
+      statement_descriptor: 'MIRABEAUTY',
+      description: `Parte no cartão: ${pedido.itens.map(i => `${i.qtd}x ${i.marca} ${i.nome}`).join(' + ')}`.slice(0, 250),
+      payer: { email: String(c.payer.email).slice(0, 120), first_name: nome, last_name: resto.join(' ') || nome, ...(c.payer.identification?.number && { identification: { type: String(c.payer.identification.type), number: String(c.payer.identification.number) } }) },
+      additional_info: { items: pedido.itens.map(i => ({ id: i.id, title: `${i.marca} ${i.nome}`.slice(0, 250), quantity: i.qtd, unit_price: i.unit })) },
+    }),
+  });
+  const d = await r.json().catch(() => ({}));
+  if (d.status === 'approved') {
+    const codigo = await criarPix(env, pedido); // já devolve o Pix, sem esperar a busca do Mercado Pago atualizar
+    return resposta({ situacao: 'aprovado', codigo }, 200, origem);
+  }
+  if (['in_process', 'pending', 'authorized'].includes(d.status)) return resposta({ situacao: 'analise' }, 200, origem);
+  console.log('Cartão recusado', ref, r.status, d.status_detail || JSON.stringify([d.message, d.cause]));
+  return resposta({ situacao: 'recusado', motivo: d.status_detail || 'erro' }, 200, origem);
 }
 
 async function criarPedido(req, env, origem) {
@@ -369,6 +432,11 @@ async function criarPedido(req, env, origem) {
     const ref = String(corpo.pixDoPedido);
     if (!/^MIRA-[A-Z0-9-]{5,40}-2X$/.test(ref)) return resposta({ erro: 'Pedido inválido' }, 400, origem);
     return gerarPixParte(env, ref, origem);
+  }
+  if (corpo.cartaoDoPedido) {
+    const ref = String(corpo.cartaoDoPedido);
+    if (!/^MIRA-[A-Z0-9-]{5,40}-2X$/.test(ref)) return resposta({ erro: 'Pedido inválido' }, 400, origem);
+    return pagarCartaoParte(env, ref, corpo.cartao, origem);
   }
   const metodo = ['cartao', 'misto'].includes(corpo.metodo) ? corpo.metodo : 'pix';
   const lista = Array.isArray(corpo.itens) ? corpo.itens.slice(0, 50) : [];

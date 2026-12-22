@@ -875,7 +875,35 @@ function paginaPix() {
   $('#pix-whats').addEventListener('click', () => { sacola = []; salvarSacola(); });
 }
 
+function carregarMP() {
+  if (window.MercadoPago) return Promise.resolve();
+  return new Promise((ok, erro) => {
+    const s = document.createElement('script');
+    s.src = 'https://sdk.mercadopago.com/js/v2'; s.onload = ok; s.onerror = erro;
+    document.head.appendChild(s);
+  });
+}
+
+const MOTIVOS_CARTAO = {
+  cc_rejected_insufficient_amount: 'O cartão não tem limite suficiente. Tente outro cartão.',
+  cc_rejected_bad_filled_security_code: 'O código de segurança não confere.',
+  cc_rejected_bad_filled_date: 'A validade do cartão não confere.',
+  cc_rejected_bad_filled_card_number: 'O número do cartão não confere.',
+  cc_rejected_bad_filled_other: 'Algum dado do cartão não confere.',
+  cc_rejected_call_for_authorize: 'O banco pediu autorização. Ligue para o seu banco ou tente outro cartão.',
+  cc_rejected_card_disabled: 'O cartão está bloqueado ou desativado. Fale com o seu banco.',
+  cc_rejected_duplicated_payment: 'Este pagamento parece repetido. Confira a fatura ou tente outro cartão.',
+};
+
+let formCartao = null; // formulário do Mercado Pago aberto na página
+function fecharFormCartao() {
+  try { formCartao?.unmount(); } catch {}
+  formCartao = null;
+}
+window.addEventListener('hashchange', () => { if (!location.hash.startsWith('#/pedido')) fecharFormCartao(); });
+
 function paginaPedido() {
+  fecharFormCartao();
   const q = new URLSearchParams(location.search);
   let pedido = null;
   try { pedido = JSON.parse(localStorage.getItem('mira-pedido')); } catch {}
@@ -886,6 +914,59 @@ function paginaPedido() {
 
   let partes = null; // situação de cada parte, no pedido dividido
   let codigoPixParte = null, pixFalhou = false, pixNaTela = false;
+  let cartaoNaTela = false, cartaoFalhou = false, cartaoAprovado = false, emAnalise = false;
+
+  // Formulário do cartão dentro do site; se não carregar, sobra o link do Mercado Pago
+  const abrirFormCartao = async valor => {
+    let pronto = false;
+    setTimeout(() => {
+      if (pronto || !cartaoNaTela || !location.hash.startsWith('#/pedido')) return;
+      cartaoFalhou = true; cartaoNaTela = false; fecharFormCartao(); desenhar();
+    }, 15000);
+    try {
+      await carregarMP();
+      if (!cartaoNaTela || !$('#form-cartao')) return;
+      const mp = new MercadoPago(LOJA.mpPublicKey, { locale: 'pt-BR' });
+      const form = await mp.bricks().create('cardPayment', 'form-cartao', {
+        initialization: { amount: valor },
+        customization: { paymentMethods: { minInstallments: 1, maxInstallments: LOJA.parcelasSemJuros }, visual: { hideFormTitle: true } },
+        callbacks: {
+          onReady: () => { pronto = true; const c = $('#cartao-carregando'); if (c) c.hidden = true; },
+          onError: e => { if (e?.type === 'critical') { cartaoFalhou = true; cartaoNaTela = false; fecharFormCartao(); desenhar(); } },
+          onSubmit: async dados => {
+            const aviso = $('#cartao-aviso');
+            aviso.hidden = true;
+            let d = {};
+            if (pedido) pedido.url = null; // o servidor fecha o link do Mercado Pago ao cobrar aqui
+            try {
+              const r = await fetch(LOJA.pagamentoUrl, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ cartaoDoPedido: ref, cartao: { ...dados, aparelho: window.MP_DEVICE_SESSION_ID } }),
+              });
+              d = await r.json();
+            } catch { d = { erro: 'A conexão caiu. Aguarde um instante: se o cartão tiver passado, o Pix aparece aqui sozinho.' }; }
+            if (d.situacao === 'aprovado' || d.situacao === 'analise') {
+              cartaoAprovado = d.situacao === 'aprovado'; emAnalise = !cartaoAprovado;
+              codigoPixParte = d.codigo || null;
+              cartaoNaTela = false; tentativas = 0;
+              fecharFormCartao();
+              conferir();
+              window.scrollTo({ top: 0 });
+              return;
+            }
+            aviso.textContent = d.erro || MOTIVOS_CARTAO[d.motivo] || 'O cartão não foi aprovado. Confira os dados ou tente outro cartão.';
+            aviso.hidden = false;
+            aviso.scrollIntoView({ block: 'center' });
+            throw new Error('cartão não aprovado'); // libera o formulário para tentar de novo
+          },
+        },
+      });
+      if (cartaoNaTela) formCartao = form; else form.unmount();
+    } catch {
+      if (cartaoAprovado || emAnalise) return;
+      cartaoFalhou = true; cartaoNaTela = false; fecharFormCartao(); desenhar();
+    }
+  };
   const desenhar = () => {
     const aprovado = situacao === 'aprovado';
     const meu = pedido?.ref === ref ? pedido : null;
@@ -919,6 +1000,9 @@ function paginaPedido() {
         titulo = partes?.cartao === 'recusado' ? 'O cartão não foi aprovado' : 'Seu pedido tem 2 pagamentos';
         texto = `${partes?.cartao === 'recusado' ? 'Você pode tentar de novo com outro cartão.<br>' : ''}<strong>1.</strong> ${moeda(meu.partes.cartao)} no cartão<br><strong>2.</strong> ${moeda(meu.partes.pix)} no Pix<br><br>Depois de pagar o cartão, <strong>toque em voltar no Mercado Pago</strong>: o Pix aparece aqui.`;
         link = meu.url; rotulo = `Pagar ${moeda(meu.partes.cartao)} no cartão`; parte = 'cartao';
+        if (LOJA.mpPublicKey && !partes) { titulo = 'Seu pedido tem 2 pagamentos'; texto = 'Abrindo o pagamento…'; link = null; }
+        if (!link && partes) texto = 'O formulário do cartão não abriu. Recarregue a página para tentar de novo ou fale com a gente no WhatsApp.';
+        if (emAnalise) { titulo = 'Cartão em análise'; texto = `O Mercado Pago está conferindo o seu cartão. Pode levar alguns minutos. Quando aprovar, o Pix de ${moeda(meu.partes.pix)} aparece aqui. Não precisa pagar de novo.`; link = null; }
       }
     }
     const principal = !!parte;
@@ -942,6 +1026,23 @@ function paginaPedido() {
       return;
     }
     pixNaTela = false;
+    if (meu?.metodo === 'misto' && partes && !aprovado && !faltaPix && LOJA.mpPublicKey && !cartaoFalhou && !emAnalise) {
+      if (cartaoNaTela) return; // não apaga o que a cliente está digitando
+      cartaoNaTela = true;
+      app.innerHTML = `
+        <div class="container page pix-page">
+          <h1 class="page-title">Primeiro o cartão, depois o Pix</h1>
+          <p class="pix-valor">${moeda(meu.partes.cartao)}</p>
+          <p class="muted">Agora no cartão. Depois de aprovado, o Pix de ${moeda(meu.partes.pix)} aparece nesta mesma página.</p>
+          <p class="cartao-aviso" id="cartao-aviso" role="alert" hidden></p>
+          <p class="muted" id="cartao-carregando">Carregando o formulário…</p>
+          <div id="form-cartao"></div>
+          <p class="muted small">Pagamento processado pelo Mercado Pago. A Mira não vê nem guarda os dados do seu cartão.</p>
+        </div>`;
+      abrirFormCartao(meu.partes.cartao);
+      return;
+    }
+    if (cartaoNaTela) { cartaoNaTela = false; fecharFormCartao(); }
     app.innerHTML = `
       <div class="container page"><div class="empty">
         <h3>${titulo}</h3>
@@ -971,6 +1072,9 @@ function paginaPedido() {
         if (d.valores && d.links && pedido?.ref !== ref) pedido = { ref, metodo: 'misto', partes: d.valores, total: d.total, url: d.links.cartao, urlPix: d.links.pix, linhas: [] };
       }
     } catch {}
+    // O cartão acabou de passar aqui: a busca do Mercado Pago demora uns segundos para mostrar
+    if (cartaoAprovado && partes && partes.cartao !== 'aprovado') { partes = { ...partes, cartao: 'aprovado' }; situacao = 'parcial'; }
+    if (partes?.cartao === 'recusado') emAnalise = false;
     if (situacao === 'conferindo') situacao = 'pendente';
     if (partes?.cartao === 'aprovado' && situacao !== 'aprovado' && !codigoPixParte && !pixFalhou) {
       desenhar();
