@@ -145,6 +145,10 @@ async function ligarTelegram(env) {
   if (!env.TELEGRAM_TOKEN || await env.MIRA.get('telegram:chat')) return;
   const r = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_TOKEN}/getUpdates`);
   const d = await r.json().catch(() => ({}));
+  if (!d.result?.length) {
+    const eu = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_TOKEN}/getMe`).then(x => x.json()).catch(() => ({}));
+    console.log('Telegram ainda não ligado:', r.status, d.description || 'nenhuma mensagem', 'robô: @' + eu.result?.username);
+  }
   const msg = (d.result || []).map(u => u.message).filter(Boolean).pop();
   if (!msg?.chat?.id) return;
   await env.MIRA.put('telegram:chat', String(msg.chat.id));
