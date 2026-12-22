@@ -699,6 +699,8 @@ document.addEventListener('input', e => {
   }
 });
 
+let abaMP = null; // aba do Mercado Pago aberta por esta página: { ref, janela }
+
 async function pagar(metodo, botao) {
   const { itens, cupom } = resumoSacola();
   if (!itens.length) return;
@@ -726,6 +728,7 @@ async function pagar(metodo, botao) {
     });
     if (janela && !janela.closed) {
       janela.location.href = d.url;
+      abaMP = { ref: d.ref, janela };
       history.pushState(null, '', `${location.pathname}?pagamento=pendente&ref=${encodeURIComponent(d.ref)}#/pedido`);
       rotear();
     } else {
@@ -826,6 +829,11 @@ function paginaPedido() {
 
   const desenhar = () => {
     const aprovado = situacao === 'aprovado';
+    // A tela de Pix do Mercado Pago não volta sozinha: pago, fechamos a aba e a cliente cai aqui
+    if (aprovado && abaMP?.ref === ref) {
+      try { abaMP.janela.close(); window.focus(); } catch {}
+      abaMP = null;
+    }
     if (aprovado && pedido && pedido.ref === ref && !pedido.confirmado) {
       pedido.confirmado = true;
       localStorage.setItem('mira-pedido', JSON.stringify(pedido));
@@ -856,8 +864,9 @@ function paginaPedido() {
     if (situacao === 'conferindo') { situacao = 'pendente'; desenhar(); }
     return;
   }
-  let tentativas = 0;
+  let tentativas = 0, espera = null;
   const conferir = async () => {
+    clearTimeout(espera);
     if (!location.hash.startsWith('#/pedido')) return;
     try {
       const r = await fetch(`${LOJA.pagamentoUrl}?ref=${encodeURIComponent(ref)}`);
@@ -866,9 +875,17 @@ function paginaPedido() {
     } catch {}
     if (situacao === 'conferindo') situacao = 'pendente';
     desenhar();
-    if (situacao === 'pendente' && ++tentativas < 300) setTimeout(conferir, 3000);
+    clearTimeout(espera);
+    // Segue conferindo mesmo recusado: a cliente pode tentar outro cartão na aba do Mercado Pago
+    if (situacao !== 'aprovado' && ++tentativas < 300) espera = setTimeout(conferir, 3000);
   };
   conferir();
+  // Voltou do aplicativo do banco: confere na hora (o celular pausa a página em segundo plano)
+  const aoVoltar = () => {
+    if (situacao === 'aprovado' || !location.hash.startsWith('#/pedido')) document.removeEventListener('visibilitychange', aoVoltar);
+    else if (!document.hidden) { tentativas = 0; conferir(); }
+  };
+  document.addEventListener('visibilitychange', aoVoltar);
 }
 
 document.addEventListener('click', e => {
