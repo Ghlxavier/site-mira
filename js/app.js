@@ -659,9 +659,16 @@ function renderSacola() {
       <input id="cli-whats" placeholder="Seu WhatsApp com DDD" inputmode="tel" autocomplete="tel" aria-label="Seu WhatsApp com DDD" value="${esc(cliente().whatsapp || '')}">
     </div>
     <div class="pay-btns">
-      <button class="btn btn-big" data-pagar="pix">Pagar no Pix · ${moeda(pix.total)}</button>
-      <button class="btn btn-big btn-outline" data-pagar="cartao">Pagar no cartão · até ${LOJA.parcelasSemJuros}x de ${moeda(cartao.total / LOJA.parcelasSemJuros)}</button>
+      ${dividir !== null ? '' : `<button class="btn btn-big" data-pagar="pix">Pagar no Pix · ${moeda(pix.total)}</button>
+      <button class="btn btn-big btn-outline" data-pagar="cartao">Pagar no cartão · até ${LOJA.parcelasSemJuros}x de ${moeda(cartao.total / LOJA.parcelasSemJuros)}</button>`}
+      ${pix.total >= 2 * PARTE_MINIMA ? `<button class="btn-dividir" data-action="dividir" aria-expanded="${dividir !== null}">${dividir === null ? 'Pagar uma parte no Pix e outra no cartão' : 'Não quero dividir'}</button>` : ''}
     </div>
+    ${dividir !== null ? `
+    <div class="dividir">
+      <label for="dividir-pix">Quanto você quer pagar no Pix?</label>
+      <div class="dividir-valor"><span>R$</span><input id="dividir-pix" inputmode="decimal" autocomplete="off" value="${esc(dividir)}"></div>
+      <div id="dividir-conta">${contaDividida()}</div>
+    </div>` : ''}
     <p class="muted small pay-note">Pagamento seguro pelo Mercado Pago. Dúvidas? <a href="https://wa.me/${LOJA.whatsapp}" target="_blank" rel="noopener">Fale no WhatsApp</a></p>` : `
     <a class="btn btn-big btn-whats" href="${linkWhatsApp()}" target="_blank" rel="noopener">
       <svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 0 1-11.8 7L4 20l1.1-4A8 8 0 1 1 20 12z"/></svg>
@@ -699,6 +706,40 @@ document.addEventListener('input', e => {
   }
 });
 
+const PARTE_MINIMA = 5; // menor valor de cada parte (o servidor confere também)
+let dividir = null; // texto digitado em "quanto no Pix"; null = não está dividindo
+
+// A parte do Pix usa o preço do Pix; o resto usa o preço do cartão, na proporção
+function partesDivididas() {
+  const { pix, cartao } = resumoSacola();
+  const t = String(dividir ?? '').replace(/[^\d.,]/g, '');
+  const v = Math.round(Number(t.includes(',') ? t.replace(/\./g, '').replace(',', '.') : t) * 100) / 100;
+  if (!(v >= PARTE_MINIMA && v <= pix.total - PARTE_MINIMA)) return null;
+  const c = Math.round(cartao.total * (1 - v / pix.total) * 100) / 100;
+  return { pix: v, cartao: c, total: v + c };
+}
+
+function contaDividida() {
+  const p = partesDivididas();
+  if (!p) return `<p class="muted small">Digite um valor entre ${moeda(PARTE_MINIMA)} e ${moeda(resumoSacola().pix.total - PARTE_MINIMA)}.</p>`;
+  return `
+    <div class="cart-line"><span>No cartão, até ${LOJA.parcelasSemJuros}x de ${moeda(p.cartao / LOJA.parcelasSemJuros)}</span><span>${moeda(p.cartao)}</span></div>
+    <div class="cart-line"><span>No Pix</span><span>${moeda(p.pix)}</span></div>
+    <div class="cart-total"><span>Total</span><strong>${moeda(p.total)}</strong></div>
+    <button class="btn btn-big" data-pagar="misto">Continuar: primeiro o cartão, depois o Pix</button>`;
+}
+
+function alternarDividir() {
+  dividir = dividir === null ? String(Math.round(resumoSacola().pix.total / 2)) : null;
+  renderSacola();
+  if (dividir !== null) $('.dividir')?.scrollIntoView({ block: 'nearest' });
+}
+document.addEventListener('input', e => {
+  if (e.target.id !== 'dividir-pix') return;
+  dividir = e.target.value;
+  $('#dividir-conta').innerHTML = contaDividida();
+});
+
 let abaMP = null; // aba do Mercado Pago aberta por esta página: { ref, janela }
 
 async function pagar(metodo, botao) {
@@ -709,6 +750,8 @@ async function pagar(metodo, botao) {
   if (!nome || nome.length < 2) { toast('Preencha seu nome para continuar'); $('#cli-nome')?.focus(); return; }
   const fone = String(whatsapp || '').replace(/\D/g, '');
   if (fone.length < 10 || fone.length > 13) { toast('Preencha seu WhatsApp com DDD'); $('#cli-whats')?.focus(); return; }
+  const partes = metodo === 'misto' ? partesDivididas() : null;
+  if (metodo === 'misto' && !partes) return;
   $$('[data-pagar]').forEach(b => { b.disabled = true; });
   botao.textContent = 'Abrindo o pagamento…';
   // A aba precisa ser aberta já no clique (senão o celular bloqueia); o endereço vem depois
@@ -717,18 +760,18 @@ async function pagar(metodo, botao) {
     const r = await fetch(LOJA.pagamentoUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ metodo, nome, whatsapp: fone, cupom: cupom?.codigo, itens: itens.map(i => ({ id: i.p.id, qtd: i.qtd })) }),
+      body: JSON.stringify({ metodo, nome, whatsapp: fone, cupom: cupom?.codigo, valorPix: partes?.pix, itens: itens.map(i => ({ id: i.p.id, qtd: i.qtd })) }),
     });
     const d = await r.json().catch(() => ({}));
     if (d.cupomEncerrado) removerCupom();
     if (!r.ok || !d.url) throw new Error(d.erro || '');
     salvarStorage('mira-pedido', {
-      id: d.id, ref: d.ref, metodo, total: Number(d.total), url: d.url,
+      id: d.id, ref: d.ref, metodo, total: Number(d.total), url: d.url, urlPix: d.urlPix, partes: d.partes,
       linhas: itens.map(i => `• ${i.qtd}x ${i.p.marca} — ${i.p.nome}`),
     });
     if (janela && !janela.closed) {
       janela.location.href = d.url;
-      abaMP = { ref: d.ref, janela };
+      abaMP = { ref: d.ref, janela, parte: metodo === 'misto' ? 'cartao' : null };
       history.pushState(null, '', `${location.pathname}?pagamento=pendente&ref=${encodeURIComponent(d.ref)}#/pedido`);
       rotear();
     } else {
@@ -827,10 +870,13 @@ function paginaPedido() {
   let situacao = q.get('pagamento') || doMP[q.get('status') || q.get('collection_status')] || 'pendente';
   if (situacao === 'aprovado' && pedido?.metodo === 'pix' && !pedido?.confirmado) situacao = 'conferindo';
 
+  let partes = null; // situação de cada parte, no pedido dividido
   const desenhar = () => {
     const aprovado = situacao === 'aprovado';
+    const meu = pedido?.ref === ref ? pedido : null;
+    const faltaPix = !aprovado && partes?.cartao === 'aprovado';
     // A tela de Pix do Mercado Pago não volta sozinha: pago, fechamos a aba e a cliente cai aqui
-    if (aprovado && abaMP?.ref === ref) {
+    if (abaMP?.ref === ref && (aprovado || (abaMP.parte && partes?.[abaMP.parte] === 'aprovado'))) {
       try { abaMP.janela.close(); window.focus(); } catch {}
       abaMP = null;
     }
@@ -839,22 +885,35 @@ function paginaPedido() {
       localStorage.setItem('mira-pedido', JSON.stringify(pedido));
       sacola = []; salvarSacola();
     }
-    const msg = `Oi, Mira! ${cliente().nome ? `Aqui é ${cliente().nome}. ` : ''}${aprovado ? 'Acabei de pagar' : 'Fiz'} o pedido ${ref} pelo site${pedido ? ` (${pedido.metodo === 'pix' ? 'Pix' : 'cartão'}, ${moeda(pedido.total)})` : ''}:\n\n${(pedido?.linhas || []).join('\n')}\n\nQuero combinar a entrega/retirada.`;
+    const msg = `Oi, Mira! ${cliente().nome ? `Aqui é ${cliente().nome}. ` : ''}${aprovado ? 'Acabei de pagar' : 'Fiz'} o pedido ${ref} pelo site${pedido ? ` (${{ pix: 'Pix', misto: 'cartão + Pix' }[pedido.metodo] || 'cartão'}, ${moeda(pedido.total)})` : ''}:\n\n${(pedido?.linhas || []).join('\n')}\n\nQuero combinar a entrega/retirada.`;
     const textos = {
       aprovado: ['Pagamento aprovado!', `Obrigada pela compra! Seu pedido é o <strong>${esc(ref)}</strong>. Agora é só mandar uma mensagem para combinar a entrega ou a retirada.`],
       conferindo: ['Conferindo seu pagamento…', 'Só um instante, estamos confirmando com o Mercado Pago.'],
       pendente: ['Aguardando o pagamento', 'Pague na aba do Mercado Pago. Assim que o pagamento for aprovado, esta página confirma sozinha — pode deixar ela aberta.'],
       recusado: ['Pagamento não concluído', 'O pagamento não foi aprovado. Seus produtos continuam na sacola para tentar de novo.'],
     };
-    const [titulo, texto] = textos[situacao] || textos.pendente;
+    let [titulo, texto] = textos[situacao] || textos.pendente;
+    let link = situacao === 'pendente' ? meu?.url : null, rotulo = 'Abrir o pagamento', parte = null;
+    if (situacao === 'parcial') [titulo, texto] = ['Falta uma parte do pagamento', 'Já recebemos uma parte, mas o pedido só é confirmado com o valor completo. Fale com a gente no WhatsApp para terminar.'];
+    if (meu?.metodo === 'misto' && !aprovado) {
+      if (faltaPix) {
+        [titulo, texto] = ['Cartão aprovado! Falta só o Pix', `Passo 2 de 2: pague <strong>${moeda(meu.partes.pix)}</strong> no Pix para confirmar o pedido.`];
+        link = meu.urlPix; rotulo = `Pagar ${moeda(meu.partes.pix)} no Pix`; parte = 'pix';
+      } else {
+        titulo = partes?.cartao === 'recusado' ? 'O cartão não foi aprovado' : 'Passo 1 de 2: cartão';
+        texto = `Pague <strong>${moeda(meu.partes.cartao)}</strong> no cartão, na aba do Mercado Pago. Depois de aprovado, o Pix de ${moeda(meu.partes.pix)} aparece aqui.${partes?.cartao === 'recusado' ? ' Você pode tentar de novo com outro cartão.' : ''}`;
+        link = meu.url; rotulo = 'Abrir o pagamento no cartão'; parte = 'cartao';
+      }
+    }
+    const principal = parte === 'pix';
     if (!location.hash.startsWith('#/pedido')) return;
     app.innerHTML = `
       <div class="container page"><div class="empty">
         <h3>${titulo}</h3>
         <p>${texto}</p>
-        ${situacao === 'recusado' ? `<a href="#/loja" class="btn">Voltar para a loja</a>`
+        ${situacao === 'recusado' && !link ? `<a href="#/loja" class="btn">Voltar para a loja</a>`
           : situacao === 'conferindo' ? ''
-          : `${situacao === 'pendente' && pedido?.url && pedido.ref === ref ? `<a class="btn btn-outline" href="${esc(pedido.url)}" target="_blank" rel="noopener" style="margin-right:8px">Abrir o pagamento</a>` : ''}<a class="btn btn-whats" href="https://wa.me/${LOJA.whatsapp}?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">Enviar pedido no WhatsApp</a>`}
+          : `${link ? `<a class="btn${principal ? '' : ' btn-outline'}" href="${esc(link)}" target="_blank" data-abrir-mp="${esc(ref)}" data-parte="${parte || ''}" style="margin:0 8px 8px 0">${rotulo}</a>` : ''}<a class="btn ${principal ? 'btn-outline' : 'btn-whats'}" href="https://wa.me/${LOJA.whatsapp}?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">${aprovado || !meu?.partes ? 'Enviar pedido no WhatsApp' : 'Tirar dúvida no WhatsApp'}</a>`}
       </div></div>`;
   };
   desenhar();
@@ -871,7 +930,7 @@ function paginaPedido() {
     try {
       const r = await fetch(`${LOJA.pagamentoUrl}?ref=${encodeURIComponent(ref)}`);
       const d = await r.json();
-      if (r.ok && d.situacao) situacao = d.situacao;
+      if (r.ok && d.situacao) { situacao = d.situacao; partes = d.partes || null; }
     } catch {}
     if (situacao === 'conferindo') situacao = 'pendente';
     desenhar();
@@ -889,6 +948,13 @@ function paginaPedido() {
 }
 
 document.addEventListener('click', e => {
+  // Abre o Mercado Pago guardando a aba, para poder fechar quando o pagamento cair
+  const l = e.target.closest('[data-abrir-mp]');
+  if (l) {
+    const janela = window.open(l.href, '_blank');
+    if (janela) { e.preventDefault(); abaMP = { ref: l.dataset.abrirMp, janela, parte: l.dataset.parte || null }; }
+    return;
+  }
   const b = e.target.closest('[data-pagar]');
   if (b) pagar(b.dataset.pagar, b);
 });
@@ -975,6 +1041,7 @@ document.addEventListener('click', e => {
     else if (a === 'open-cart') abrir('cart-drawer');
     else if (a === 'close-all') fecharTudo();
     else if (a === 'remove-coupon') removerCupom();
+    else if (a === 'dividir') alternarDividir();
     else if (a === 'toggle-filters') {
       const f = $('#filters');
       const abrindo = !f.classList.contains('open');
